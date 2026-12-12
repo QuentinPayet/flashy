@@ -126,6 +126,113 @@ export interface StoryBible {
   seeds?: string[]
 }
 
+/** Narrative role of a planned novel chapter, ensuring varied pacing instead
+ *  of every chapter running at the same cliffhanger cadence. */
+export type NovelChapterRole =
+  | 'grounding'
+  | 'inciting'
+  | 'slow_burn'
+  | 'complication'
+  | 'quiet_character'
+  | 'midpoint'
+  | 'aftermath'
+  | 'escalation'
+  | 'climax'
+  | 'resolution'
+
+export interface NovelCharacter {
+  name: string
+  role: string
+  /** Spoiler-free intro shown to the reader in the pitch preview and Who's who. */
+  publicBio: string
+  /** Concrete external goal driving this person. */
+  want: string
+  /** Internal blind spot, flaw, or fear that causes realistic mistakes. */
+  flawOrFear: string
+  /** Where they begin → what tests them → how they shift across the book. */
+  arc: string
+  /** Target-language dialogue profile (pronouns, address terms, cadence). */
+  voice: string
+  /** Pre-story history that shapes subtext from Chapter 1. */
+  backstory: string
+}
+
+export interface NovelSetup {
+  id: string
+  detail: string
+  plantChapter: number
+  payoffChapter: number
+  meaning: string
+}
+
+export interface NovelChapterPlan {
+  number: number
+  role: NovelChapterRole
+  intention: string
+  endingFeel: string
+  focusCharacters: string[]
+}
+
+/** Static canon and living chapter roadmap for a planned V2 novel/story,
+ *  stored on the root SavedStory row. */
+export interface NovelBlueprint {
+  bookTitle: string
+  /** Spoiler-free back-cover pitch shown before Chapter 1. */
+  blurb: string
+  setting: string
+  /** Explicit tone and scale guardrail so grounded stories don't escalate into melodrama. */
+  tone: string
+  centralQuestion: string
+  endingDestination: string
+  totalChapters: number
+  pov: 'first' | 'third'
+  narratorName?: string
+  cast: NovelCharacter[]
+  setups: NovelSetup[]
+  chapters: NovelChapterPlan[]
+}
+
+export interface CharacterState {
+  name: string
+  situation: string
+  emotionalState: string
+  /** Key facts this character genuinely knows right now. */
+  knows: string[]
+  /** False or incomplete assumptions this character is currently acting on. */
+  believesOrAssumes: string[]
+  /** Secrets or feelings this character is concealing and from whom. */
+  hiding: string[]
+}
+
+/** Dynamic world state snapshot recorded after each chapter, enabling full
+ *  episodic memory and epistemic tracking without losing past chapters. */
+export interface NovelLedger {
+  chronicle: string[]
+  characters: CharacterState[]
+  relationships: { pair: string; standing: string; recentShift: string }[]
+  setupStatus: { id: string; status: 'unplanted' | 'planted' | 'paid_off'; note?: string }[]
+  openQuestions: string[]
+}
+
+export interface SceneBeat {
+  setting: string
+  present: string[]
+  characterPositions: { name: string; sceneGoal: string; epistemicLimit: string }[]
+  action: string
+  shift: string
+}
+
+/** English scene-by-scene blueprint produced by the Chapter Director before
+ *  target-language prose is written. */
+export interface ScenePlan {
+  chapterNumber: number
+  role: NovelChapterRole
+  outlineRevisionNote?: string
+  scenes: SceneBeat[]
+  endingImageOrBeat: string
+  setupsTouched?: { id: string; action: 'plant' | 'payoff'; how: string }[]
+}
+
 /** What a thread is: an invented story, or a real topic explained in parts.
  *  Missing on rows saved before Learn existed, which are all stories. */
 export type StoryKind = 'story' | 'learn'
@@ -167,6 +274,12 @@ export interface SavedStory {
   }[]
   /** World state after this part — fed back when continuing. Plain. */
   bible?: StoryBible
+  /** V2 Novel canon & living roadmap (root story only). Plain. */
+  novel?: NovelBlueprint
+  /** V2 Novel dynamic continuity snapshot after this chapter. Plain. */
+  ledger?: NovelLedger
+  /** V2 Novel English scene-by-scene plan used to write this chapter. Plain. */
+  scenePlan?: ScenePlan
   /** The dramatic turn this part was built around. Kept so a thread doesn't
    *  reuse a turn it has already played. Plain, not indexed. Superseded by
    *  `angle`, still written and still read for stories saved before it. */
@@ -457,6 +570,10 @@ export interface AppSettings {
   storyColors: StoryColors
   /** The speech last picked for a new story, so the form remembers it. */
   storyRegister: StoryRegister
+  /** Target word count per chapter/story, remembered across sessions. */
+  storyLength: number
+  /** Book length preset (chapters: 1, 5, 10, 15), remembered across sessions. */
+  storyChapters: number
   /** The Apps Script web app that writes the word bank into a Google Sheet
    *  (see `sheets.ts`). Empty = not connected. */
   sheetUrl: string
@@ -492,6 +609,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   storyMoreOpen: false,
   storyColors: DEFAULT_STORY_COLORS,
   storyRegister: 'standard',
+  storyLength: 2000,
+  storyChapters: 5,
   sheetUrl: '',
   sheetLastSync: 0,
   sheetLastAttempt: 0,

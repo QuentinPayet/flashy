@@ -67,6 +67,7 @@ function stubFetch(reply: (model: string) => any) {
 beforeEach(() => {
   process.env.SESSION_SECRET = SECRET
   process.env.GEMINI_API_KEY = 'key'
+  delete process.env.PLAN_MODEL
   delete process.env.STORY_MODEL
   delete process.env.FAST_MODEL
   delete process.env.FALLBACK_MODEL
@@ -101,15 +102,24 @@ describe('model and thinking', () => {
   })
 
   it('takes its models from the environment when they are set', async () => {
+    process.env.PLAN_MODEL = 'gemini-9-ultra'
     process.env.STORY_MODEL = 'gemini-9-pro'
     process.env.FAST_MODEL = 'gemini-9-flash'
     const calls = stubFetch(() => ok())
     const h = await handler()
-    for (const tier of ['story', 'fast']) {
+    for (const tier of ['plan', 'story', 'fast']) {
       const { req, res } = reqRes(ask({ tier }))
       await h(req, res)
     }
-    expect(calls.map((c) => c.model)).toEqual(['gemini-9-pro', 'gemini-9-flash'])
+    expect(calls.map((c) => c.model)).toEqual(['gemini-9-ultra', 'gemini-9-pro', 'gemini-9-flash'])
+  })
+
+  it('routes plan tier to the Pro planning model by default', async () => {
+    const calls = stubFetch(() => ok())
+    const { req, res, sent } = reqRes(ask({ tier: 'plan', effort: 'medium' }))
+    await (await handler())(req, res)
+    expect(sent.status).toBe(200)
+    expect(calls).toEqual([{ model: 'gemini-3.1-pro-preview', thinking: { thinkingLevel: 'MEDIUM' } }])
   })
 })
 
@@ -121,6 +131,28 @@ describe('fallback', () => {
     expect(calls.map((c) => c.model)).toEqual(['gemini-3.8-flash', 'gemini-3.7-flash'])
     expect(sent.status).toBe(200)
     expect(sent.body.meta).toMatchObject({ model: 'gemini-3.7-flash', rescued: true })
+  })
+
+  it('falls back from plan model to story model, then fallback model', async () => {
+    const calls1 = stubFetch((model) => (model === 'gemini-3.1-pro-preview' ? fail(503) : ok()))
+    const r1 = reqRes(ask({ tier: 'plan', effort: 'medium' }))
+    await (await handler())(r1.req, r1.res)
+    expect(calls1.map((c) => c.model)).toEqual(['gemini-3.1-pro-preview', 'gemini-3.8-flash'])
+    expect(r1.sent.status).toBe(200)
+    expect(r1.sent.body.meta).toMatchObject({ model: 'gemini-3.8-flash', rescued: true })
+
+    const calls2 = stubFetch((model) =>
+      model === 'gemini-3.1-pro-preview' || model === 'gemini-3.8-flash' ? timedOut() : ok(),
+    )
+    const r2 = reqRes(ask({ tier: 'plan', effort: 'medium' }))
+    await (await handler())(r2.req, r2.res)
+    expect(calls2.map((c) => c.model)).toEqual([
+      'gemini-3.1-pro-preview',
+      'gemini-3.8-flash',
+      'gemini-3.7-flash',
+    ])
+    expect(r2.sent.status).toBe(200)
+    expect(r2.sent.body.meta).toMatchObject({ model: 'gemini-3.7-flash', rescued: true })
   })
 
   it('falls back on a busy, overloaded or retired model', async () => {

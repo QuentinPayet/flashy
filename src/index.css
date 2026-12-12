@@ -1608,6 +1608,95 @@ button { font-family: inherit; }
 .story-plan li.is-done { opacity: 0.6; }
 .story-plan li.is-current { color: var(--ink); font-weight: 600; }
 
+/* Spoiler-free novel pitch preview before Chapter 1. */
+.novel-pitch { display: flex; flex-direction: column; gap: 12px; }
+.novel-pitch-meta {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.novel-pitch-title { margin: 0; font-size: 20px; letter-spacing: -0.01em; }
+.novel-pitch-blurb { margin: 0; font-size: 14.5px; line-height: 1.6; color: var(--ink); }
+.novel-pitch-facts {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 13px;
+}
+.novel-pitch-facts > div { display: grid; gap: 2px; }
+.novel-pitch-facts dt { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-2); }
+.novel-pitch-facts dd { margin: 0; color: var(--ink); line-height: 1.45; }
+.novel-pitch-cast {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+.novel-pitch-cast li {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.novel-pitch-role { color: var(--ink-2); font-size: 12.5px; }
+.novel-pitch-voice { margin-top: 3px; font-size: 12px; color: var(--ink-2); }
+.novel-pitch-revise { display: flex; justify-content: flex-end; margin-top: 6px; }
+
+/* Collapsed summary & writer's notes drawers in Novel mode. */
+.story-spoiler {
+  margin: -6px 0 14px;
+  padding-left: 12px;
+  border-left: 3px solid var(--line);
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.story-spoiler summary { cursor: pointer; }
+.story-spoiler p { margin: 6px 0 0; line-height: 1.55; }
+.story-writers-notes .writers-notes-body {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: grid;
+  gap: 12px;
+}
+.writers-notes-section ul { margin: 4px 0 0; padding-left: 18px; line-height: 1.5; }
+.writers-notes-section li + li { margin-top: 4px; }
+
+/* Next chapter / Book completed cards at the end of a novel chapter. */
+.story-next-chapter {
+  margin: 22px 0 8px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: grid;
+  gap: 10px;
+}
+.story-nudge-input { width: 100%; min-height: 54px; }
+.story-next-chapter-actions { display: flex; gap: 10px; justify-content: flex-end; align-items: center; }
+.story-the-end {
+  margin: 22px 0 8px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--accent-soft);
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: center;
+}
+
 /* Shown while the annotation passes finish behind a story that is already
    being read. Quieter than the summary it sits under: it is a note about the
    page's own state, not part of the reading. */

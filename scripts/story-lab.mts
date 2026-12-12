@@ -9,13 +9,11 @@
  *  from .env.production.local (`vercel env pull --environment=production`).
  *
  *  Usage:
- *    npx tsx scripts/story-lab.mts full "a love story"   # the whole pipeline
- *    npx tsx scripts/story-lab.mts bare "a love story"   # one bare prompt, no machinery
- *    npx tsx scripts/story-lab.mts continue <file.json> "steer"  # next part, full pipeline
- *    npx tsx scripts/story-lab.mts learn "the history of Indonesia"  # a Learn series, part 1
- *    REGISTER=casual npx tsx scripts/story-lab.mts full "a ride to the beach"  # casual speech
- *    REGISTER=friend npx tsx scripts/story-lab.mts full "a ride to the beach"  # told aloud by someone in it
- *    COMMON=pasar,hujan npx tsx scripts/story-lab.mts full "..."  # common words to slip in
+ *    npx tsx scripts/story-lab.mts novel "two siblings inherit a warung"
+ *    CHAPTERS=5 LENGTH=2000 LEVEL=3 REGISTER=casual npx tsx scripts/story-lab.mts novel "..."
+ *    npx tsx scripts/story-lab.mts novel-next <book.json> "optional editorial nudge"
+ *    npx tsx scripts/story-lab.mts learn "the history of Indonesia"
+ *    npx tsx scripts/story-lab.mts learn-next <file.json> "steer"
  */
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 
@@ -68,20 +66,9 @@ globalThis.fetch = (async (url: any, init?: any) => {
   return new Response(JSON.stringify(payload), { status })
 }) as typeof fetch
 
-/** Post one prompt through the same endpoint the app uses. */
-async function post(body: Record<string, unknown>) {
-  const res = await fetch('/api/generate', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-  const out = (await res.json()) as any
-  if (!res.ok) throw new Error(out?.error ?? `HTTP ${res.status}`)
-  return out
-}
-
 // ---- scenarios ----
-const { generateStory } = await import('../src/ai.ts')
+const { generateLearnPart, annotateStory } = await import('../src/ai.ts')
+const { architectNovel, reviseNovelBlueprint, generateNovelChapter } = await import('../src/novel.ts')
 
 const deck: any = { id: 1, name: 'Indonesian', language: 'Indonesian' }
 const OUT = new URL('../.story-lab/', import.meta.url).pathname
@@ -96,25 +83,21 @@ function save(name: string, obj: unknown) {
   console.error(`  → ${path}`)
 }
 
-if (cmd === 'full' || cmd === 'learn' || cmd === 'continue') {
-  const prev = cmd === 'continue' ? JSON.parse(readFileSync(arg1!, 'utf-8')) : undefined
-  // A continuation carries its thread's kind, plan and place in the plan.
-  const kind = prev ? (prev.kind ?? 'story') : cmd === 'learn' ? 'learn' : 'story'
+if (cmd === 'learn' || cmd === 'learn-next') {
+  const prev = cmd === 'learn-next' ? JSON.parse(readFileSync(arg1!, 'utf-8')) : undefined
   const part = prev ? (prev.part ?? 1) + 1 : 1
-  // Speech belongs to the thread, as in the app.
-  const register = prev ? (prev.register ?? 'standard') : process.env.REGISTER === 'casual' || process.env.REGISTER === 'friend' ? process.env.REGISTER : 'standard'
-  // AVOID/RECUR simulate what StoryPage passes from the reader's history.
-  const avoidThemes = (process.env.AVOID ?? '').split('|').filter(Boolean)
-  const avoidNames = (process.env.NAMES ?? '').split(',').filter(Boolean)
-  const story = await generateStory({
+  const register = prev
+    ? (prev.register ?? 'standard')
+    : process.env.REGISTER === 'casual' || process.env.REGISTER === 'friend'
+      ? process.env.REGISTER
+      : 'standard'
+  const story = await generateLearnPart({
     deck,
     knownWords: [],
     learningWords: [],
-    vocabLevel: 2,
+    vocabLevel: (Number(process.env.LEVEL ?? 2) as 1 | 2 | 3 | 4),
     topic: prev ? undefined : arg1 || undefined,
     lengthWords: Number(process.env.LENGTH ?? 300),
-    avoidThemes: prev ? undefined : avoidThemes,
-    avoidNames: prev ? undefined : avoidNames,
     continueFrom: prev
       ? {
           title: prev.title,
@@ -124,66 +107,173 @@ if (cmd === 'full' || cmd === 'learn' || cmd === 'continue') {
           topic: process.env.TOPIC || prev.topic || undefined,
         }
       : undefined,
-    // What the app passes from the thread's earlier parts: entries the reader
-    // already has, reused instead of bought again.
     knownGlossary: prev?.glossary ?? undefined,
-    kind,
     register,
     outline: prev?.outline,
     partIndex: part - 1,
-    ending: (process.env.ENDING as 'hook' | 'resolve' | undefined) || undefined,
-    troubleAge: prev
-      ? (prev.openStreak ?? ((prev.bible?.openThreads?.length ?? 0) > 0 ? 1 : 0))
-      : undefined,
-    // GOAL sets a serial's long-running goal; a continuation keeps its own.
-    goal: prev ? prev.goal : process.env.GOAL || undefined,
     commonWords: (process.env.COMMON ?? '').split(',').filter(Boolean),
     onProgress: () => {},
   })
-  const prevStreak = prev ? (prev.openStreak ?? ((prev.bible?.openThreads?.length ?? 0) > 0 ? 1 : 0)) : 0
-  const openStreak = (story.bible?.openThreads?.length ?? 0) > 0 ? prevStreak + 1 : 0
   save(cmd, {
     topic: prev ? ((process.env.TOPIC || prev.topic) ?? null) : (arg1 ?? null),
-    openStreak,
-    kind,
+    kind: 'learn',
     register,
     part,
-    goal: prev ? prev.goal : process.env.GOAL || undefined,
     ...story,
     outline: story.outline ?? prev?.outline,
   })
   if (story.outline) console.log(`\n----- plan -----\n${story.outline.map((p, i) => `${i + 1}. ${p}`).join('\n')}`)
   console.log(`\n===== ${story.title} =====\n\n${story.story}\n\n----- summary -----\n${story.summary}\n\n----- translation -----\n${story.translation}`)
-  if (story.bible?.goalProgress) console.log(`\n----- towards the goal -----\n${story.bible.goalProgress}`)
-  if (story.bible?.relationships?.length)
-    console.log(`\n----- how people stand -----\n${story.bible.relationships.map((r: any) => `• ${r.pair} — ${r.standing}`).join('\n')}`)
-  if (story.bible?.seeds?.length) console.log(`\n----- planted, not yet paid off -----\n${story.bible.seeds.map((x: string) => `• ${x}`).join('\n')}`)
-  if (story.nextChoices) console.log(`\n----- what happens next? -----\n${story.nextChoices.map((c) => `• ${c}`).join('\n')}`)
-} else if (cmd === 'bare') {
-  // The stripped pipeline the user proposes: one prompt, no plan, no angle,
-  // no beats — just "a story on this theme at this level".
-  const { data } = await post({
-    label: 'bare',
-    tier: 'story',
-    effort: 'medium',
-    prompt: [
-      `Write a short story in Indonesian for a language learner at CEFR A2 (beginner).`,
-      arg1 ? `Theme: ${arg1}.` : '',
-      `About 300 words. Use only common, everyday vocabulary a beginner would know — roughly the 1000 most frequent Indonesian words. Simple sentences. Casual spoken register ("aku", not formal written Indonesian). Mostly dialogue, wrapped in “…” quotation marks.`,
-      `Make it feel like a real story: characters who want something, events that follow from each other, and an ending that lands.`,
-      `Return JSON: {"title": ..., "story": ...}.`,
-    ]
-      .filter(Boolean)
-      .join('\n'),
-    schema: {
-      type: 'OBJECT',
-      properties: { title: { type: 'STRING' }, story: { type: 'STRING' } },
-      required: ['title', 'story'],
-    },
+} else if (cmd === 'novel') {
+  const totalChapters = Math.max(1, Number(process.env.CHAPTERS ?? 5))
+  const lengthWords = Number(process.env.LENGTH ?? 2000)
+  const vocabLevel = (Number(process.env.LEVEL ?? 3) as 1 | 2 | 3 | 4)
+  const register =
+    process.env.REGISTER === 'standard' || process.env.REGISTER === 'friend'
+      ? process.env.REGISTER
+      : 'casual'
+  const topic = arg1 || undefined
+  const focusWords = (process.env.LEARNING ?? '').split(',').filter(Boolean)
+  const recurWords = (process.env.COMMON ?? '').split(',').filter(Boolean)
+  const shouldAnnotate = process.env.ANNOTATE === '1'
+
+  console.error(`\n[novel] Architecting ${totalChapters}-chapter book (${register}, L${vocabLevel}, ~${lengthWords}w/ch)...`)
+  let blueprint = await architectNovel({
+    deck,
+    topic,
+    totalChapters,
+    lengthWords,
+    register,
   })
-  save('bare', data)
-  console.log(`\n===== ${data.title} =====\n\n${data.story}`)
+  if (process.env.TWEAK?.trim()) {
+    console.error(`[novel] Revising blueprint: "${process.env.TWEAK.trim()}"`)
+    blueprint = await reviseNovelBlueprint({
+      deck,
+      blueprint,
+      feedback: process.env.TWEAK.trim(),
+      register,
+      lengthWords,
+    })
+  }
+
+  console.log(`\n==================== ${blueprint.bookTitle} ====================`)
+  console.log(`Setting: ${blueprint.setting}`)
+  console.log(`Tone:    ${blueprint.tone}`)
+  console.log(`POV:     ${blueprint.pov}${blueprint.narratorName ? ` (${blueprint.narratorName})` : ''}`)
+  console.log(`Blurb:   ${blueprint.blurb}`)
+  console.log(`\n--- Cast ---`)
+  for (const c of blueprint.cast) {
+    console.log(`• ${c.name} (${c.role}) — ${c.publicBio}`)
+    console.log(`  Want: ${c.want} | Flaw: ${c.flawOrFear}`)
+    console.log(`  Voice: ${c.voice}`)
+  }
+  if (blueprint.setups.length > 0) {
+    console.log(`\n--- Setups ---`)
+    for (const s of blueprint.setups) {
+      console.log(`• [${s.id}] Ch ${s.plantChapter} → Ch ${s.payoffChapter}: ${s.detail} (${s.meaning})`)
+    }
+  }
+  console.log(`\n--- Roadmap ---`)
+  for (const ch of blueprint.chapters) {
+    console.log(`${ch.number}. [${ch.role}] ${ch.intention} (End: ${ch.endingFeel})`)
+  }
+
+  const chapters: any[] = []
+  let ledger: any = undefined
+  for (let ch = 1; ch <= totalChapters; ch++) {
+    console.error(`\n[novel] Chapter ${ch}/${totalChapters}...`)
+    const prev = chapters.at(-1)
+    const res = await generateNovelChapter({
+      deck,
+      blueprint,
+      chapterNumber: ch,
+      lengthWords,
+      vocabLevel,
+      register,
+      previousChapter: prev ? { title: prev.title, story: prev.story } : undefined,
+      previousLedger: ledger,
+      focusWords,
+      recurWords,
+      onProgress: () => {},
+    })
+    blueprint = res.updatedBlueprint
+    ledger = res.ledger
+    let annotation: { translation?: string; summary?: string } = {}
+    if (shouldAnnotate) {
+      const ann = await annotateStory({
+        deck,
+        prose: {
+          title: res.title,
+          story: res.story,
+          characterNames: res.characterNames,
+          bible: res.bible,
+        },
+        bankWords: [],
+        kind: 'story',
+      })
+      annotation = { translation: ann.translation, summary: ann.summary }
+    }
+    chapters.push({
+      chapterNumber: ch,
+      title: res.title,
+      story: res.story,
+      characterNames: res.characterNames,
+      scenePlan: res.scenePlan,
+      ledger: res.ledger,
+      ...annotation,
+    })
+
+    console.log(`\n===== Chapter ${ch}: ${res.title} [${res.scenePlan.role}] =====`)
+    console.log(`Scenes: ${res.scenePlan.scenes.map((s) => `${s.setting} (${s.present.join(', ')})`).join(' → ')}`)
+    console.log(`End beat: ${res.scenePlan.endingImageOrBeat}\n`)
+    console.log(res.story)
+    console.log(`\n--- Ledger after Ch ${ch} ---`)
+    console.log(`Chronicle: ${res.ledger.chronicle.at(-1)}`)
+    for (const c of res.ledger.characters) {
+      console.log(`• ${c.name}: ${c.situation} (${c.emotionalState})`)
+      console.log(`  knows: ${c.knows.join(' | ') || '—'}`)
+      console.log(`  assumes: ${c.believesOrAssumes.join(' | ') || '—'}`)
+      console.log(`  hiding: ${c.hiding.join(' | ') || '—'}`)
+    }
+    if (res.ledger.setupStatus.length > 0) {
+      console.log(`Setups: ${res.ledger.setupStatus.map((s) => `${s.id}=${s.status}`).join(', ')}`)
+    }
+  }
+  save('novel', { topic: topic ?? null, register, vocabLevel, lengthWords, blueprint, chapters })
+} else if (cmd === 'novel-next') {
+  const book = JSON.parse(readFileSync(arg1!, 'utf-8'))
+  const nextNum = (book.chapters?.length ?? 0) + 1
+  if (nextNum > book.blueprint.totalChapters) {
+    console.error(`Book already has all ${book.blueprint.totalChapters} chapters.`)
+    process.exit(1)
+  }
+  const prev = book.chapters?.at(-1)
+  const res = await generateNovelChapter({
+    deck,
+    blueprint: book.blueprint,
+    chapterNumber: nextNum,
+    lengthWords: Number(process.env.LENGTH ?? book.lengthWords ?? 2000),
+    vocabLevel: (Number(process.env.LEVEL ?? book.vocabLevel ?? 3) as 1 | 2 | 3 | 4),
+    register: book.register ?? 'casual',
+    previousChapter: prev ? { title: prev.title, story: prev.story } : undefined,
+    previousLedger: prev?.ledger,
+    nudge: arg2 || undefined,
+    onProgress: () => {},
+  })
+  const nextChapters = [
+    ...(book.chapters ?? []),
+    {
+      chapterNumber: nextNum,
+      title: res.title,
+      story: res.story,
+      characterNames: res.characterNames,
+      scenePlan: res.scenePlan,
+      ledger: res.ledger,
+    },
+  ]
+  save('novel-next', { ...book, blueprint: res.updatedBlueprint, chapters: nextChapters })
+  console.log(`\n===== Chapter ${nextNum}: ${res.title} [${res.scenePlan.role}] =====\n\n${res.story}`)
 } else {
-  console.error('usage: story-lab.mts full|learn|bare "topic"  OR  continue <file.json> "steer"')
+  console.error('usage: story-lab.mts novel|learn "topic"  OR  novel-next <book.json> "nudge"  OR  learn-next <file.json> "steer"')
   process.exit(1)
 }

@@ -11,7 +11,6 @@ import {
   SIMPLIFY_CHUNK_WORDS,
   groupParagraphs,
   clipWords,
-  pickSerialEnding,
   splitForGlossary,
   swappedWords,
 } from './ai'
@@ -133,24 +132,6 @@ describe('clipWords', () => {
   it('normalises stray whitespace and survives an empty summary', () => {
     expect(clipWords('  one   two  ', 5)).toBe('one two')
     expect(clipWords('', 5)).toBe('')
-  })
-})
-
-describe('pickSerialEnding', () => {
-  it('always builds new tension when nothing is open — a fresh part, or one after a resolution', () => {
-    for (let i = 0; i < 100; i++) expect(pickSerialEnding(0)).toBe('hook')
-  })
-
-  it('never resolves trouble that opened only last part — arcs get room to breathe', () => {
-    for (let i = 0; i < 100; i++) expect(pickSerialEnding(3, 1)).toBe('hook')
-  })
-
-  it('sometimes resolves and sometimes hooks once tension has aged', () => {
-    const drawn = new Set(Array.from({ length: 300 }, () => pickSerialEnding(2, 2)))
-    expect(drawn).toEqual(new Set(['hook', 'resolve']))
-    // Omitted age counts as old enough.
-    const bare = new Set(Array.from({ length: 300 }, () => pickSerialEnding(2)))
-    expect(bare).toEqual(new Set(['hook', 'resolve']))
   })
 })
 

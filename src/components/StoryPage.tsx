@@ -12,6 +12,7 @@ import {
   statusOf,
   statusPatch,
   type Card,
+  type NovelBlueprint,
   type SavedStory,
   type StoryKind,
   type StoryRegister,
@@ -35,8 +36,9 @@ import {
   defineWords,
   generateMnemonic,
   generateFamily,
-  writeStoryDraft,
-  buildStoryBrief,
+  writeLearnDraft,
+  buildLearnBrief,
+  createTrace,
   unsuitableForStory,
   annotateStory,
   clipWords,
@@ -46,10 +48,18 @@ import {
   bandFor,
   bandOf,
   FREQ_BANDS,
+  type LearnDraftOpts,
   type StoryStep,
-  type StoryBrief,
   type VocabLevel,
 } from '../ai'
+import {
+  architectNovel,
+  buildArchitectPrompt,
+  buildDirectorPrompt,
+  generateNovelChapter,
+  reviseNovelBlueprint,
+  selectOptionalWords,
+} from '../novel'
 import { definable, missingDefinitions } from '../glossary'
 import { coverage, coverageShares, difficulty, type WordKind } from '../coverage'
 import { leeches } from '../stats'
@@ -68,7 +78,7 @@ import {
   stopSpeaking,
 } from '../speech'
 import { Icon } from './Icon'
-import { PromptPreview } from './PromptPreview'
+import { PromptPreview, type PromptPreviewData } from './PromptPreview'
 import { familyStems, rootCandidates } from '../lemma'
 import { familySections, listFamily, type FamilyList, type FamilyStatus } from '../family'
 import { defKey, splitSentences, tokenizeWords, countWords } from '../text'
@@ -123,6 +133,8 @@ const FONT_SCALE_MAX = 1.8
 /** How many words one glossary top-up request covers. */
 const DEFINE_BATCH = 40
 
+const CHAPTER_PRESETS = [1, 5, 10, 15] as const
+
 interface Props {
   deckId: number
   /** Deep link: open this saved story (at its reading marker) on mount. */
@@ -167,7 +179,6 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
   // Invent a story, or explain a real topic (see `StoryKind`). Only picked for
   // a new thread; a continuation is whatever its thread is.
   const [kind, setKind] = useState<StoryKind>('story')
-  const [length, setLength] = useState(150)
   const [vocabLevel, setVocabLevel] = useState<VocabLevel>(DEFAULT_VOCAB_LEVEL)
   // 'all' — draw on every word in the deck; 'learning' — only words not yet
   // marked known (the ones you haven't learnt yet).
@@ -244,19 +255,23 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
   // story can list what the reader marked known or put into study while
   // reading it.
   const [baselineStatus, setBaselineStatus] = useState<Map<string, WordStatus>>(new Map())
-  // The serial's long-running goal, as typed in the form: a new thread's, or
-  // the one being continued (prefilled from its root, and editable).
-  const [goal, setGoal] = useState('')
-  // The prompt preview: what the writer would be told, built but not sent.
+  // Pre-Chapter-1 pitch preview state for V2 Novels / Short Stories.
+  const [pitchBlueprint, setPitchBlueprint] = useState<NovelBlueprint | null>(null)
+  const [pitchFeedback, setPitchFeedback] = useState('')
+  // Inline editorial nudge at the end of a novel chapter.
+  const [nudge, setNudge] = useState('')
+  // The prompt preview: what the writer/architect/director would be told.
   const [preview, setPreview] = useState<{
-    brief: StoryBrief
-    input: Parameters<typeof writeStoryDraft>[0]
+    data: PromptPreviewData
+    reroll?: () => void
   } | null>(null)
 
   // Daily reading log — ticks only while a story is open.
   const timer = useReadingTimer(!!story, reading)
 
   const settings = useSettings()
+  const length = settings.storyLength ?? 2000
+  const chapters = settings.storyChapters ?? 5
   // Remembered across stories; read live by the play loop, so a change takes
   // effect from the next sentence.
   const rate = settings.storyRate ?? 0.9
@@ -773,38 +788,9 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
   const bankSize = cards.filter((c) => !c.ignored).length
 
 
-  /** Everything the story writer is handed for the next story: the same
-   *  inputs whether it is about to be written or only previewed. */
-  function draftInputs(override?: { from: SavedStory; steer: string; goal?: string }) {
-    const from = override ? override.from : continuing
-    const steer = (override ? override.steer : direction).trim()
-    const goalText = (override ? (override.goal ?? '') : goal).trim()
-    let troubleAge = 0
-    let thread: SavedStory[] = []
-    if (from) {
-      const rootId = from.parentId ?? from.id
-      thread = (savedStories ?? [])
-        .filter((s) => s.id === rootId || s.parentId === rootId)
-        .sort((a, b) => a.createdAt - b.createdAt)
-      for (const part of thread)
-        troubleAge = (part.bible?.openThreads?.length ?? 0) > 0 ? troubleAge + 1 : 0
-    }
-    const threadRoot = from ? (thread.find((s) => !s.parentId) ?? thread[0]) : undefined
-    const runKind: StoryKind = from ? (threadRoot?.kind ?? 'story') : kind
-    const runGoal = runKind === 'learn' ? undefined : goalText || undefined
-    // Speech, like kind, belongs to the thread: a story that starts casual
-    // stays casual.
-    const runRegister: StoryRegister = from
-      ? (threadRoot?.register ?? 'standard')
-      : settings.storyRegister
-    // Words met in earlier stories whose spacing says it is time to meet
-    // them again — still new, or still in study. Known words are not
-    // re-encounters, just words. The open story is none, so nothing is
-    // excluded from the count here.
+  /** Compute spaced-recurrence and unmet-common word pools from reading history. */
+  function wordPools(runRegister: StoryRegister) {
     const allStats = encounterStats(savedStories ?? [], langCode)
-    // Character names from every story, not just the open one: "Rina" is
-    // not in the deck, so without this she would count as a new word due
-    // to come round again.
     const allNames = new Set<string>()
     for (const s of savedStories ?? [])
       for (const name of s.characterNames ?? [])
@@ -812,21 +798,14 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
           const k = defKey(part)
           if (k) allNames.add(k)
         }
-    // Content words only. Every glossary flags its content words as isNew;
-    // a word no glossary ever flagged is a "dan" or a "di", which turns up
-    // in any story unasked and should not take one of the few slots.
     const contentKeys = new Set<string>()
     for (const s of savedStories ?? [])
       for (const g of s.glossary ?? []) if (g.isNew) contentKeys.add(defKey(g.word))
-    // Continuations get them too: a reader who lives in serials would
-    // otherwise never have a word brought back on schedule.
     const recurWords = dueForRecurrence(
       allStats,
       (savedStories ?? []).map((s) => s.createdAt),
       (k) => !allNames.has(k) && contentKeys.has(k) && (isNewWord(k) || isInStudy(k)),
     )
-    // A few of the commonest words the reader has never met — not in the
-    // deck, not read in any story so far.
     const commonWords =
       commonEntries.length > 0
         ? unmetCommon(
@@ -836,81 +815,391 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
             { skip: (w) => unsuitableForStory(w, deck!.language, runRegister) },
           )
         : []
-    const input: Parameters<typeof writeStoryDraft>[0] = {
+    return { recurWords, commonWords }
+  }
+
+  function recentHistory() {
+    const recent = (savedStories ?? []).slice(0, 8)
+    const avoidThemes = recent.map(
+      (s) =>
+        s.novel?.bookTitle ||
+        (s.summary && clipWords(s.summary, 22)) ||
+        s.premise ||
+        (s.topic ? `${s.title} (${s.topic})` : s.title),
+    )
+    const avoidNames = [
+      ...new Set(recent.flatMap((s) => s.characterNames ?? [])),
+    ].slice(0, 24)
+    return { avoidThemes, avoidNames }
+  }
+
+  function learnInputs() {
+    const from = continuing
+    const steer = direction.trim()
+    let thread: SavedStory[] = []
+    if (from) {
+      const rootId = from.parentId ?? from.id
+      thread = (savedStories ?? [])
+        .filter((s) => s.id === rootId || s.parentId === rootId)
+        .sort((a, b) => a.createdAt - b.createdAt)
+    }
+    const threadRoot = from ? (thread.find((s) => !s.parentId) ?? thread[0]) : undefined
+    const runRegister: StoryRegister = from ? (threadRoot?.register ?? 'standard') : settings.storyRegister
+    const { recurWords, commonWords } = wordPools(runRegister)
+    const input: LearnDraftOpts = {
       deck: deck!,
       learningWords: cards!.filter(inRotation).map((c) => c.word),
       vocabLevel,
       topic: from ? undefined : topic || undefined,
       lengthWords: length,
-      troubleAge: from ? troubleAge : undefined,
-      kind: runKind,
       register: runRegister,
       outline: threadRoot?.outline,
       partIndex: thread.length,
       focusWords,
       recurWords,
       commonWords,
-      goal: runGoal,
-      // Steer fresh stories away from themes already covered (recent first).
-      // What a past story was ABOUT, not what it was called. The summary
-      // (clipped) says what actually happened; older stories fall back to
-      // the planner-era premise, then the title.
-      avoidThemes: from
-        ? undefined
-        : (savedStories ?? [])
-            .slice(0, 8)
-            .map(
-              (s) =>
-                (s.summary && clipWords(s.summary, 22)) ||
-                s.premise ||
-                (s.topic ? `${s.title} (${s.topic})` : s.title),
-            ),
-      // Same idea for the cast: the reader shouldn't meet the same three
-      // people in every story. Continuations keep their thread's cast.
-      avoidNames: from
-        ? undefined
-        : [
-            ...new Set((savedStories ?? []).slice(0, 8).flatMap((s) => s.characterNames ?? [])),
-          ].slice(0, 24),
       continueFrom: from
         ? {
             title: from.title,
             story: from.story,
             direction: steer || undefined,
             bible: from.bible,
-            // The thread root's topic — what the reader asked for when the
-            // thread began — anchors every part to that kind of story.
-            topic: (savedStories ?? []).find((s) => s.id === (from.parentId ?? from.id))?.topic,
+            topic: threadRoot?.topic,
           }
         : undefined,
     }
-    return { from, steer, threadRoot, runKind, runGoal, runRegister, input }
+    return { from, steer, runRegister, input }
   }
 
-  /** Build the next story's prompt from the form as it stands, and show it. */
+  function registerLabel(reg: StoryRegister): string {
+    return reg === 'friend' ? 'Told by a friend' : reg === 'casual' ? 'Casual' : 'Standard'
+  }
+
+  /** Build the next prompt from the form as it stands, and show it. */
   function showPrompt() {
-    const { input } = draftInputs()
-    setPreview({ brief: buildStoryBrief(input), input })
+    const band = bandFor(vocabLevel)
+    if (continuing) {
+      const rootId = continuing.parentId ?? continuing.id
+      const thread = (savedStories ?? [])
+        .filter((s) => s.id === rootId || s.parentId === rootId)
+        .sort((a, b) => a.createdAt - b.createdAt)
+      const root = thread.find((s) => !s.parentId) ?? thread[0]
+      if (root?.novel) {
+        const reg = root.register ?? 'standard'
+        const chapterNumber = thread.length + 1
+        const { recurWords } = wordPools(reg)
+        const optionalWords = selectOptionalWords({
+          focusWords,
+          recurWords,
+          language: deck!.language,
+          register: reg,
+        })
+        const { prompt } = buildDirectorPrompt({
+          blueprint: root.novel,
+          chapterNumber,
+          lengthWords: length,
+          register: reg,
+          previousChapter: { title: continuing.title, story: continuing.story },
+          ledger: continuing.ledger,
+          nudge: direction.trim() || undefined,
+        })
+        setPreview({
+          data: {
+            title: `Chapter ${chapterNumber} Director prompt`,
+            facts: [
+              ['Book', `${root.novel.bookTitle} (Ch ${chapterNumber} of ${root.novel.totalChapters})`],
+              ['Speech', registerLabel(reg)],
+              ['Difficulty', `${band.label} · ${band.cefr} · ~${band.commonWords} commonest words`],
+              ['Target length', `about ${length.toLocaleString()} words`],
+            ],
+            optionalWords,
+            optionalWordsLabel: 'Optional study words handed to prose writer (max 8)',
+            prompt,
+            note: 'Stage 2 (Pro Director) produces an English scene plan from this prompt. Stage 3 (Flash Writer) then renders the chapter in Indonesian, followed by simplification, continuity ledger update, translation, and glossary.',
+          },
+        })
+        return
+      }
+    }
+
+    if (!continuing && pitchBlueprint) {
+      const reg = settings.storyRegister
+      const { recurWords } = wordPools(reg)
+      const optionalWords = selectOptionalWords({
+        focusWords,
+        recurWords,
+        language: deck!.language,
+        register: reg,
+      })
+      const { prompt } = buildDirectorPrompt({
+        blueprint: pitchBlueprint,
+        chapterNumber: 1,
+        lengthWords: length,
+        register: reg,
+      })
+      setPreview({
+        data: {
+          title: 'Chapter 1 Director prompt',
+          facts: [
+            ['Book', `${pitchBlueprint.bookTitle} (${pitchBlueprint.totalChapters} ch)`],
+            ['Speech', registerLabel(reg)],
+            ['Difficulty', `${band.label} · ${band.cefr} · ~${band.commonWords} commonest words`],
+            ['Target length', `about ${length.toLocaleString()} words`],
+          ],
+          optionalWords,
+          optionalWordsLabel: 'Optional study words handed to prose writer (max 8)',
+          prompt,
+          note: 'Stage 2 (Pro Director) produces an English scene plan from this prompt. Stage 3 (Flash Writer) renders Chapter 1 from that scene plan.',
+        },
+      })
+      return
+    }
+
+    if (!continuing && kind === 'story') {
+      const reg = settings.storyRegister
+      const { avoidThemes, avoidNames } = recentHistory()
+      const prompt = buildArchitectPrompt({
+        deck: deck!,
+        topic: topic.trim() || undefined,
+        totalChapters: chapters,
+        lengthWords: length,
+        register: reg,
+        avoidThemes,
+        avoidNames,
+      })
+      setPreview({
+        data: {
+          title: chapters === 1 ? 'Story Architect prompt' : 'Novel Architect prompt',
+          facts: [
+            ['Format', chapters === 1 ? 'Short story (1 chapter)' : `Novel · ${chapters} chapters`],
+            ['Speech', registerLabel(reg)],
+            ['Difficulty', `${band.label} · ${band.cefr} · ~${band.commonWords} commonest words`],
+            ['Chapter length', `about ${length.toLocaleString()} words`],
+          ],
+          prompt,
+          note: 'Stage 1 (Pro Architect) designs the full cast, character voices, setups, and chapter roadmap in English, showing you a spoiler-free pitch before Chapter 1 is written.',
+        },
+      })
+      return
+    }
+
+    const { runRegister, input } = learnInputs()
+    const brief = buildLearnBrief(input)
+    setPreview({
+      data: {
+        title: 'Learn prompt preview',
+        facts: [
+          ['Kind', 'Learn (explains a real topic)'],
+          ['Speech', registerLabel(runRegister)],
+          ['Difficulty', `${band.label} · ${band.cefr} · ~${band.commonWords} commonest words`],
+          ['Length asked for', `about ${input.lengthWords.toLocaleString()} words`],
+          ...(input.continueFrom ? ([['Continuing', `“${input.continueFrom.title}”`]] as [string, string][]) : []),
+        ],
+        optionalWords: brief.wanted,
+        optionalWordsLabel: 'Words handed to the writer (trimmed to 20)',
+        prompt: brief.prompt,
+        retryPrompt: brief.retryPrompt,
+        note: brief.needsPlan
+          ? 'A new Learn series is planned by a separate call first; that plan then appears in this prompt.'
+          : 'After writing, separate calls extend if short, simplify words, update series notes, translate, and gloss.',
+      },
+      reroll: showPrompt,
+    })
   }
 
-  /** Generate a story — a fresh one, or the next part of the thread being
-   *  continued, optionally steered by what the reader asked for. */
-  async function run(override?: { from: SavedStory; steer: string; goal?: string }) {
+  function handleGenerationError(e: unknown) {
+    if (e instanceof ApiError && e.status === 401) {
+      setError('Your session expired — reload the page and sign in again.')
+    } else if (e instanceof ApiError && e.status === 429) {
+      setError('Rate limited by the API — wait a moment and try again.')
+    } else {
+      setError((e instanceof Error && e.message) || 'Generation failed. Please try again.')
+    }
+  }
+
+  /** Stage 1: Architect a new novel/short story and show its spoiler-free pitch. */
+  async function designPitch() {
     setLoading(true)
     setSteps([])
     setError('')
     try {
-      const { from, steer, threadRoot, runKind, runGoal, runRegister, input } = draftInputs(override)
-      // The goal lives on the thread's root; an edit made while continuing
-      // replaces it for every later part.
-      if (from && threadRoot && runKind !== 'learn' && (threadRoot.goal ?? '') !== (runGoal ?? ''))
-        await db.stories.update(threadRoot.id, { goal: runGoal })
-      // Filled in by onDraft, below: the row exists from the moment the story
-      // does, and the polish passes update it rather than deciding whether it
-      // gets saved at all.
+      const trace = createTrace(setSteps)
+      const { avoidThemes, avoidNames } = recentHistory()
+      const reg = settings.storyRegister
+      const bp = await trace.step(
+        'architect',
+        chapters === 1 ? 'Designing the story' : 'Designing the novel',
+        (onMeta) =>
+          architectNovel({
+            deck: deck!,
+            topic: topic.trim() || undefined,
+            totalChapters: chapters,
+            lengthWords: length,
+            register: reg,
+            avoidThemes,
+            avoidNames,
+            onMeta,
+          }),
+        (res) => `${res.cast.length} characters · ${res.totalChapters} ch`,
+      )
+      setPitchBlueprint(bp)
+      setPitchFeedback('')
+    } catch (e) {
+      handleGenerationError(e)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  /** Revise the pre-Chapter-1 pitch/blueprint using the reader's feedback. */
+  async function revisePitch() {
+    if (!pitchBlueprint || !pitchFeedback.trim()) return
+    setLoading(true)
+    setSteps([])
+    setError('')
+    try {
+      const trace = createTrace(setSteps)
+      const reg = settings.storyRegister
+      const revised = await trace.step(
+        'revise-architect',
+        'Revising the pitch',
+        (onMeta) =>
+          reviseNovelBlueprint({
+            deck: deck!,
+            blueprint: pitchBlueprint,
+            feedback: pitchFeedback.trim(),
+            register: reg,
+            lengthWords: length,
+            onMeta,
+          }),
+        (res) => `${res.cast.length} characters · ${res.totalChapters} ch`,
+      )
+      setPitchBlueprint(revised)
+      setPitchFeedback('')
+    } catch (e) {
+      handleGenerationError(e)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  /** Write Chapter 1 (from pitch) or Chapter N (continuing a novel). */
+  async function runNovelChapter(opts: {
+    blueprint: NovelBlueprint
+    rootId?: number
+    chapterNumber: number
+    previous?: SavedStory
+    register: StoryRegister
+    nudgeText?: string
+  }) {
+    setLoading(true)
+    setSteps([])
+    setError('')
+    try {
+      const { blueprint, rootId, chapterNumber, previous, register: reg, nudgeText } = opts
+      const { recurWords } = wordPools(reg)
+      const chosenNudge = nudgeText?.trim() || undefined
       let id: number | null = null
-      // Stamped once: the row is written twice, and the second write must not
-      // move the story's place in the reader's history.
+      const createdAt = Date.now()
+      const base = () => ({
+        deckId,
+        translation: '',
+        glossary: [],
+        summary: '',
+        focusWords: focusWords.length > 0 ? focusWords : undefined,
+        chosen: chosenNudge,
+        topic: rootId ? undefined : topic.trim() || undefined,
+        register: isCasual(reg) ? reg : undefined,
+        parentId: rootId,
+        createdAt,
+      })
+
+      const res = await generateNovelChapter({
+        deck: deck!,
+        blueprint,
+        chapterNumber,
+        lengthWords: length,
+        vocabLevel,
+        register: reg,
+        previousChapter: previous ? { title: previous.title, story: previous.story } : undefined,
+        previousLedger: previous?.ledger,
+        nudge: chosenNudge,
+        focusWords,
+        recurWords,
+        onDraft: async (first) => {
+          id = await db.stories.add({ ...base(), title: first.title, story: first.story })
+        },
+        onProgress: setSteps,
+      })
+
+      if (rootId && res.updatedBlueprint !== blueprint) {
+        await db.stories.update(rootId, { novel: res.updatedBlueprint })
+      }
+      const record: Omit<SavedStory, 'id'> = {
+        ...base(),
+        title: res.title,
+        story: res.story,
+        characterNames: res.characterNames,
+        bible: res.bible,
+        ledger: res.ledger,
+        scenePlan: res.scenePlan,
+        ...(rootId ? {} : { novel: res.updatedBlueprint }),
+      }
+      if (id === null) id = await db.stories.add(record)
+      else await db.stories.update(id, record)
+
+      setPitchBlueprint(null)
+      setPitchFeedback('')
+      setContinuing(null)
+      setDirection('')
+      setNudge('')
+      openStory({ ...record, id })
+      window.scrollTo({ top: 0 })
+    } catch (e) {
+      handleGenerationError(e)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  /** Generate a Learn part (fresh or continuing) or continue a Novel from the form. */
+  async function run() {
+    if (continuing) {
+      const rootId = continuing.parentId ?? continuing.id
+      const thread = (savedStories ?? [])
+        .filter((s) => s.id === rootId || s.parentId === rootId)
+        .sort((a, b) => a.createdAt - b.createdAt)
+      const root = thread.find((s) => !s.parentId) ?? thread[0]
+      if (root?.novel) {
+        await runNovelChapter({
+          blueprint: root.novel,
+          rootId: root.id,
+          chapterNumber: thread.length + 1,
+          previous: continuing,
+          register: root.register ?? 'standard',
+          nudgeText: direction,
+        })
+        return
+      }
+    } else if (kind === 'story') {
+      if (pitchBlueprint) {
+        await runNovelChapter({
+          blueprint: pitchBlueprint,
+          chapterNumber: 1,
+          register: settings.storyRegister,
+        })
+      } else {
+        await designPitch()
+      }
+      return
+    }
+
+    setLoading(true)
+    setSteps([])
+    setError('')
+    try {
+      const { from, steer, runRegister, input } = learnInputs()
+      let id: number | null = null
       const createdAt = Date.now()
       const base = () => ({
         deckId,
@@ -920,47 +1209,34 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
         focusWords: focusWords.length > 0 ? focusWords : undefined,
         chosen: from && steer ? steer : undefined,
         topic: from ? undefined : topic.trim() || undefined,
-        goal: from ? undefined : runGoal,
-        kind: runKind === 'learn' ? runKind : undefined,
+        kind: 'learn' as const,
         register: isCasual(runRegister) ? runRegister : undefined,
-        // Parts always attach to the thread's root, never to another part.
         parentId: from ? (from.parentId ?? from.id) : undefined,
         createdAt,
       })
-      const draft = await writeStoryDraft({
+      const draft = await writeLearnDraft({
         ...input,
         onDraft: async (first) => {
           id = await db.stories.add({ ...base(), title: first.title, story: first.story })
         },
         onProgress: setSteps,
       })
-      // The polish passes have run; write what they made of it. (If onDraft
-      // never fired the write itself failed, and there is nothing to save.)
       const record: Omit<SavedStory, 'id'> = {
         ...base(),
         title: draft.title,
         story: draft.story,
         characterNames: draft.characterNames,
         bible: draft.bible,
-        // A new Learn thread's plan, kept on its root for every later part.
         outline: draft.outline,
-        nextChoices: draft.nextChoices,
       }
       if (id === null) id = await db.stories.add(record)
       else await db.stories.update(id, record)
       setContinuing(null)
       setDirection('')
-      setGoal('')
       openStory({ ...record, id })
       window.scrollTo({ top: 0 })
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401) {
-        setError('Your session expired — reload the page and sign in again.')
-      } else if (e instanceof ApiError && e.status === 429) {
-        setError('Rate limited by the API — wait a moment and try again.')
-      } else {
-        setError((e instanceof Error && e.message) || 'Generation failed. Please try again.')
-      }
+      handleGenerationError(e)
     } finally {
       setLoading(false)
     }
@@ -1013,6 +1289,7 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
     if (!s.translation && (s.glossary?.length ?? 0) === 0) void annotate(s)
     setShowTranslation(false)
     setSelected(null)
+    setNudge('')
     // Land on the saved reading marker so "resume where I left off" is one tap.
     setActiveSentence(s.bookmark ?? null)
     setBaselineKeys(new Set((cards ?? []).map((c) => defKey(c.word))))
@@ -1038,22 +1315,11 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
   // Continue a thread: new parts always pick up from its latest part.
   function continueThread(root: SavedStory, parts: SavedStory[]) {
     setContinuing(parts.length > 0 ? parts[parts.length - 1] : root)
-    setGoal(root.goal ?? '')
+    setPitchBlueprint(null)
+    setPitchFeedback('')
+    setDirection('')
     setStory(null)
     setError('')
-  }
-
-  /** One tap on a suggested next step: write the next part straight away,
-   *  steered by it. The form shows the progress, as it does for any part. */
-  function chooseNext(latest: SavedStory, choice: string) {
-    const root = (savedStories ?? []).find((s) => s.id === (latest.parentId ?? latest.id))
-    setContinuing(latest)
-    setDirection(choice)
-    setGoal(root?.goal ?? '')
-    setStory(null)
-    setError('')
-    window.scrollTo({ top: 0 })
-    void run({ from: latest, steer: choice, goal: root?.goal })
   }
 
   // Read the story aloud, sentence by sentence, highlighting the current one.
@@ -1581,47 +1847,74 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
   const chainIdx = story ? chain.findIndex((s) => s.id === story.id) : -1
   const prevPart = chainIdx > 0 ? chain[chainIdx - 1] : null
   const nextPart = chainIdx >= 0 && chainIdx < chain.length - 1 ? chain[chainIdx + 1] : null
+  const rootNovel = chain[0]?.novel
+  const isNovel = !!rootNovel
 
-  // The English cast briefing shown above a continuation. Read off the
-  // previous part's bible — that is the cast as the reader last left it, with
-  // nothing from this part given away. First parts get none: on a first part
-  // everyone is meant to be a stranger.
-  const cast = (prevPart?.bible?.cast ?? []).filter((c) => c.name?.trim())
+  // The English cast briefing shown above a continuation. For V2 novels,
+  // read spoiler-free bios from the canon cast; for Learn / V1, use previous bible.
+  const cast = isNovel && chainIdx > 0
+    ? rootNovel.cast.map((c) => ({ name: c.name, role: c.role, bio: c.publicBio }))
+    : (prevPart?.bible?.cast ?? [])
+        .filter((c) => c.name?.trim())
+        .map((c) => ({ name: c.name, role: c.role, bio: c.wants ? `Wants ${c.wants}` : '' }))
 
-  // The form's mode: a continuation is whatever its thread is. For a Learn
-  // thread, the plan line the next part will be written to.
+  // The form's mode: a continuation is whatever its thread is.
   const contRootId = continuing ? (continuing.parentId ?? continuing.id) : null
-  const contThread = (savedStories ?? []).filter(
-    (s) => s.id === contRootId || s.parentId === contRootId,
-  )
+  const contThread = (savedStories ?? [])
+    .filter((s) => s.id === contRootId || s.parentId === contRootId)
+    .sort((a, b) => a.createdAt - b.createdAt)
   const contRoot = contThread.find((s) => s.id === contRootId)
   const formKind: StoryKind = continuing ? (contRoot?.kind ?? 'story') : kind
   const formRegister: StoryRegister = continuing
     ? (contRoot?.register ?? 'standard')
     : settings.storyRegister
+  const isNovelCont = !!(continuing && contRoot?.novel)
+  const nextChapterNum = contRoot?.novel ? contThread.length + 1 : 1
   const nextInPlan = contRoot?.outline?.[contThread.length]
   // The open part's plan, read off its thread's root.
   const plan = story?.kind === 'learn' ? chain[0]?.outline : undefined
-  // The serial's long-running goal: the same field starting a thread and
-  // continuing one, where it arrives filled in and can be changed.
-  const goalField = (
-    <div className="field">
-      <label htmlFor="story-goal">Where should the series head? (optional)</label>
-      <textarea
-        id="story-goal"
-        value={goal}
-        onChange={(e) => setGoal(e.target.value)}
-        placeholder="e.g. she saves enough to open her own café · the two of them end up together · he finally forgives his brother"
-      />
-      <p className="note">
-        A loose goal for the whole series. Each part can move towards it, stall, or set it back —
-        it won’t all happen at once.
-      </p>
-    </div>
-  )
 
-  // A story can be about anything; an explanation has to be about something.
+  // A story/novel can be about anything; Learn has to be about something.
   const canRun = bankSize > 0 && (formKind !== 'learn' || continuing !== null || topic.trim() !== '')
+
+  const traceList = steps.length > 0 && (
+    <ul className="story-trace">
+      {steps.map((s) => {
+        const running = s.ms == null
+        const detail = [
+          s.error ?? s.detail,
+          (s.meta?.passes ?? 1) > 1 ? `${s.meta!.passes} passes` : null,
+          tokens(s.meta?.outputTokens, 'out'),
+          tokens(s.meta?.thoughtTokens, 'thought'),
+        ]
+          .filter(Boolean)
+          .join(' · ')
+        return (
+          <li
+            key={s.key}
+            className={s.ok === false ? 'failed' : running ? 'active' : 'done'}
+            title={s.meta?.model ? `${s.meta.model} · ${JSON.stringify(s.meta.thinking)}` : undefined}
+          >
+            <span className="trace-mark" aria-hidden="true">
+              {s.ok === false ? '×' : running ? '›' : '✓'}
+            </span>
+            <span className="trace-label">{s.label}</span>
+            <span className="trace-time">{secs(running ? now - s.startedAt : s.ms!)}</span>
+            {detail && <span className="trace-detail">{detail}</span>}
+          </li>
+        )
+      })}
+      {!loading && (
+        <li className="total">
+          <span className="trace-mark" aria-hidden="true" />
+          <span className="trace-label">Total</span>
+          <span className="trace-time">
+            {secs(Math.max(...steps.map((s) => s.startedAt + (s.ms ?? 0))) - steps[0].startedAt)}
+          </span>
+        </li>
+      )}
+    </ul>
+  )
 
   // Today's reading in one compact line. In the page head on the form and the
   // list; in the reader it moves into the sticky bar, so it stays in view
@@ -1678,23 +1971,25 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
               <>
                 <div className="continue-banner">
                   <span>
-                    Continuing <b>“{continuing.title}”</b>
+                    {isNovelCont
+                      ? `Continuing “${contRoot!.novel!.bookTitle}” — Chapter ${nextChapterNum} of ${contRoot!.novel!.totalChapters}`
+                      : `Continuing “${continuing.title}”`}
                   </span>
                   <button
                     className="btn ghost small"
-                    title="Start a fresh story instead"
+                    title="Start something new instead"
                     onClick={() => {
                       setContinuing(null)
                       setDirection('')
-                      setGoal('')
                     }}
                   >
                     ✕
                   </button>
                 </div>
-                {formKind === 'story' && contRoot?.goal && continuing.bible?.goalProgress && (
-                  <p className="note story-goal-progress">
-                    <b>Towards your goal</b> {continuing.bible.goalProgress}
+                {isNovelCont && (continuing.ledger?.chronicle.at(-1) ?? continuing.bible?.logline) && (
+                  <p className="story-previously">
+                    <b>Previously</b>{' '}
+                    {continuing.ledger?.chronicle.at(-1) ?? continuing.bible?.logline}
                   </p>
                 )}
                 {formKind === 'learn' && nextInPlan && (
@@ -1706,7 +2001,7 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                   <label htmlFor="story-direction">
                     {formKind === 'learn'
                       ? 'Anything this part should cover? (optional)'
-                      : 'What happens next? (optional)'}
+                      : 'Note to the author (optional)'}
                   </label>
                   <textarea
                     id="story-direction"
@@ -1716,12 +2011,71 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                     placeholder={
                       formKind === 'learn'
                         ? 'e.g. more about the people who lived through it'
-                        : 'e.g. she takes the job in Osaka · it turns into a love story · a year later'
+                        : 'e.g. slow down for a quiet conversation · spend more time with Ibu'
                     }
                   />
                 </div>
-                {formKind === 'story' && goalField}
               </>
+            ) : pitchBlueprint ? (
+              <div className="novel-pitch">
+                <div className="novel-pitch-meta">
+                  {pitchBlueprint.totalChapters === 1
+                    ? 'Short story pitch'
+                    : `${pitchBlueprint.totalChapters}-chapter novel pitch`}
+                  {' · '}
+                  {registerLabel(settings.storyRegister)}
+                  {' · ~'}
+                  {length.toLocaleString()} words/ch
+                  {' · '}
+                  {pitchBlueprint.pov === 'first'
+                    ? `1st person (${pitchBlueprint.narratorName})`
+                    : '3rd person'}
+                </div>
+                <h2 className="novel-pitch-title">{pitchBlueprint.bookTitle}</h2>
+                <p className="novel-pitch-blurb">{pitchBlueprint.blurb}</p>
+                <dl className="novel-pitch-facts">
+                  <div>
+                    <dt>Setting</dt>
+                    <dd>{pitchBlueprint.setting}</dd>
+                  </div>
+                  <div>
+                    <dt>Tone</dt>
+                    <dd>{pitchBlueprint.tone}</dd>
+                  </div>
+                </dl>
+                <div className="eyebrow">Cast</div>
+                <ul className="novel-pitch-cast">
+                  {pitchBlueprint.cast.map((c) => (
+                    <li key={c.name}>
+                      <div>
+                        <b>{c.name}</b> <span className="novel-pitch-role">({c.role})</span> —{' '}
+                        {c.publicBio}
+                      </div>
+                      <div className="novel-pitch-voice">Voice: {c.voice}</div>
+                    </li>
+                  ))}
+                </ul>
+                <div className="field">
+                  <label htmlFor="pitch-feedback">Ask for tweaks before Chapter 1 (optional)</label>
+                  <textarea
+                    id="pitch-feedback"
+                    value={pitchFeedback}
+                    onChange={(e) => setPitchFeedback(e.target.value)}
+                    placeholder="e.g. set it in Bandung · make the sister older · keep the tone warmer"
+                  />
+                  {pitchFeedback.trim() && (
+                    <div className="novel-pitch-revise">
+                      <button
+                        className="btn small"
+                        onClick={revisePitch}
+                        disabled={loading}
+                      >
+                        {loading ? 'Revising…' : 'Revise pitch'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
             ) : (
               <>
                 <div className="field">
@@ -1730,10 +2084,10 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                     <button
                       type="button"
                       className={kind === 'story' ? 'on' : ''}
-                      title="An invented story"
+                      title="A planned novel or short story with real character arcs"
                       onClick={() => setKind('story')}
                     >
-                      Story
+                      Novel
                     </button>
                     <button
                       type="button"
@@ -1745,9 +2099,27 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                     </button>
                   </div>
                 </div>
+                {kind === 'story' && (
+                  <div className="field">
+                    <label>Chapters</label>
+                    <div className="seg-control">
+                      {CHAPTER_PRESETS.map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          className={chapters === n ? 'on' : ''}
+                          title={n === 1 ? 'A single self-contained short story' : `A ${n}-chapter novel`}
+                          onClick={() => saveSettings({ storyChapters: n })}
+                        >
+                          {n === 1 ? 'Short story' : `${n} ch`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <div className="field">
                   <label htmlFor="story-topic">
-                    {kind === 'learn' ? 'What do you want to learn about?' : 'Topic (optional)'}
+                    {kind === 'learn' ? 'What do you want to learn about?' : 'Premise / topic (optional)'}
                   </label>
                   <input
                     id="story-topic"
@@ -1758,167 +2130,154 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                     placeholder={
                       kind === 'learn'
                         ? 'e.g. the history of Indonesia, how inflation works'
-                        : 'e.g. a lost dog finds its way home'
+                        : 'e.g. two siblings inherit their late father’s failing warung in Yogyakarta'
                     }
                   />
                 </div>
-                {kind === 'story' && goalField}
               </>
             )}
-            <div className="field">
-              <label htmlFor="story-length">Length · about {length} words</label>
-              <input
-                id="story-length"
-                type="range"
-                min={50}
-                max={2000}
-                step={50}
-                value={length}
-                onChange={(e) => setLength(Number(e.target.value))}
-              />
-            </div>
-            {!continuing && (
+            {!pitchBlueprint && (
+              <>
+                <div className="field">
+                  <label htmlFor="story-length">
+                    {formKind === 'learn' ? 'Length' : 'Chapter length'} · about{' '}
+                    {length.toLocaleString()} words
+                  </label>
+                  <input
+                    id="story-length"
+                    type="range"
+                    min={200}
+                    max={3000}
+                    step={100}
+                    value={length}
+                    onChange={(e) => saveSettings({ storyLength: Number(e.target.value) })}
+                  />
+                </div>
+                {!continuing && (
+                  <div className="field">
+                    <label>Speech</label>
+                    <div className="seg-control">
+                      <button
+                        type="button"
+                        className={formRegister === 'standard' ? 'on' : ''}
+                        title="Plain everyday language, as a textbook teaches it"
+                        onClick={() => saveSettings({ storyRegister: 'standard' })}
+                      >
+                        Standard
+                      </button>
+                      <button
+                        type="button"
+                        className={formRegister === 'casual' ? 'on' : ''}
+                        title="The way people actually talk to each other"
+                        onClick={() => saveSettings({ storyRegister: 'casual' })}
+                      >
+                        Casual
+                      </button>
+                      <button
+                        type="button"
+                        className={formRegister === 'friend' ? 'on' : ''}
+                        title="Told out loud by someone in the story, casual from the first word to the last"
+                        onClick={() => saveSettings({ storyRegister: 'friend' })}
+                      >
+                        Told by a friend
+                      </button>
+                    </div>
+                    <p className="note">
+                      {formRegister === 'friend'
+                        ? formKind === 'learn'
+                          ? 'Explained out loud, the way a friend would, in the words people really use.'
+                          : langCode === 'id'
+                            ? 'Someone in the story tells it to you out loud — “Jadi gini ceritanya…” — so every line, not just the talk, is how people really speak.'
+                            : 'Someone in the story tells it to you out loud, so every line, not just the talk, is how people really speak.'
+                        : formRegister === 'casual'
+                          ? langCode === 'id'
+                            ? 'How people really talk — nggak, udah, kok, sih, Kak — each character with their own voice.'
+                            : 'How people really talk to each other, with distinct character voices.'
+                          : 'Plain everyday language, as a textbook teaches it.'}
+                    </p>
+                  </div>
+                )}
+              </>
+            )}
+            {(!pitchBlueprint ? (continuing || formKind === 'learn') : true) && (
               <div className="field">
-                <label>Speech</label>
+                <label>Difficulty</label>
                 <div className="seg-control">
-                  <button
-                    type="button"
-                    className={formRegister === 'standard' ? 'on' : ''}
-                    title="Plain everyday language, as a textbook teaches it"
-                    onClick={() => saveSettings({ storyRegister: 'standard' })}
-                  >
-                    Standard
-                  </button>
-                  <button
-                    type="button"
-                    className={formRegister === 'casual' ? 'on' : ''}
-                    title="The way people actually talk to each other"
-                    onClick={() => saveSettings({ storyRegister: 'casual' })}
-                  >
-                    Casual
-                  </button>
-                  <button
-                    type="button"
-                    className={formRegister === 'friend' ? 'on' : ''}
-                    title="Told out loud by someone in the story, casual from the first word to the last"
-                    onClick={() => saveSettings({ storyRegister: 'friend' })}
-                  >
-                    Told by a friend
-                  </button>
+                  {VOCAB_BANDS.map((b) => (
+                    <button
+                      key={b.level}
+                      type="button"
+                      className={vocabLevel === b.level ? 'on' : ''}
+                      title={b.hint}
+                      onClick={() => setVocabLevel(b.level)}
+                    >
+                      {b.label}
+                    </button>
+                  ))}
                 </div>
                 <p className="note">
-                  {formRegister === 'friend'
-                    ? formKind === 'learn'
-                      ? 'Explained out loud, the way a friend would, in the words people really use.'
-                      : langCode === 'id'
-                        ? 'Someone in the story tells it to you out loud — “Jadi gini ceritanya…” — so every line, not just the talk, is how people really speak.'
-                        : 'Someone in the story tells it to you out loud, so every line, not just the talk, is how people really speak.'
-                    : formRegister === 'casual'
-                    ? langCode === 'id'
-                      ? 'How people really talk — nggak, udah, kok, sih, Kak — with much of it told in conversation.'
-                      : 'How people really talk to each other, with much of it told in conversation.'
-                    : 'Plain everyday language, as a textbook teaches it.'}
+                  {bandFor(vocabLevel).hint} Written from the ~
+                  {bandFor(vocabLevel).commonWords} most common words of {deck.language}
+                  {formKind === 'learn'
+                    ? `, with some of the words you're learning woven in.`
+                    : `; plot and natural dialogue always come first.`}
                 </p>
               </div>
             )}
-            <div className="field">
-              <label>Difficulty</label>
-              <div className="seg-control">
-                {VOCAB_BANDS.map((b) => (
-                  <button
-                    key={b.level}
-                    type="button"
-                    className={vocabLevel === b.level ? 'on' : ''}
-                    title={b.hint}
-                    onClick={() => setVocabLevel(b.level)}
-                  >
-                    {b.label}
-                  </button>
-                ))}
-              </div>
+            {!pitchBlueprint && (
               <p className="note">
-                {bandFor(vocabLevel).hint} Written from the ~
-                {bandFor(vocabLevel).commonWords} most common words of {deck.language}, with some of
-                the words you're learning woven in.
-              </p>
-            </div>
-            <p className="note">
-              {continuing
-                ? formKind === 'learn'
-                  ? `Writes the next part of the series, building on what it has covered.`
-                  : `Writes the next part of the story, picking up where it left off.`
-                : formKind === 'learn'
-                  ? `Plans a short series on the topic, then explains the first part in casual, everyday ${deck.language}, weaving in words you're learning.`
-                  : isCasual(formRegister)
-                    ? `Writes a story in ${deck.language} as people really speak it, weaving in words you're learning.`
-                    : `Writes a casual, everyday ${deck.language} story, weaving in words you're learning.`}{' '}
-              Tap any word in the result for its meaning.
-            </p>
-            {focusWords.length > 0 && (
-              <p className="note">
-                {formKind === 'learn' ? 'Weaving in' : 'Building the plot around'} {focusWords.length}{' '}
-                words you keep forgetting —{' '}
-                <b>{focusWords.join(', ')}</b> — so you meet each of them several times in context.
+                {continuing
+                  ? formKind === 'learn'
+                    ? `Writes the next part of the series, building on what it has covered.`
+                    : `Plans the chapter’s scenes against the story ledger, then writes it in ${deck.language}.`
+                  : formKind === 'learn'
+                    ? `Plans a short series on the topic, then explains the first part in casual, everyday ${deck.language}, weaving in words you're learning.`
+                    : `Designs the full story cast, arcs, and chapter roadmap first, letting you preview the spoiler-free pitch before Chapter 1.`}{' '}
+                Tap any word while reading for its meaning.
               </p>
             )}
-            {commonEntries.length > 0 && (
+            {focusWords.length > 0 && (pitchBlueprint || continuing || formKind === 'learn') && (
+              <p className="note">
+                {formKind === 'learn'
+                  ? `Weaving in ${focusWords.length} words you keep forgetting — `
+                  : `Optional study words (up to 8, woven in only where natural) — `}
+                <b>{focusWords.join(', ')}</b>.
+              </p>
+            )}
+            {formKind === 'learn' && commonEntries.length > 0 && (
               <p className="note">
                 Also slips in a few of the commonest words you haven’t met yet.
               </p>
             )}
-            {steps.length > 0 && (
-              <ul className="story-trace">
-                {steps.map((s) => {
-                  const running = s.ms == null
-                  const detail = [
-                    s.error ?? s.detail,
-                    (s.meta?.passes ?? 1) > 1 ? `${s.meta!.passes} passes` : null,
-                    tokens(s.meta?.outputTokens, 'out'),
-                    tokens(s.meta?.thoughtTokens, 'thought'),
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')
-                  return (
-                    <li
-                      key={s.key}
-                      className={s.ok === false ? 'failed' : running ? 'active' : 'done'}
-                      title={s.meta?.model ? `${s.meta.model} · ${JSON.stringify(s.meta.thinking)}` : undefined}
-                    >
-                      <span className="trace-mark" aria-hidden="true">
-                        {s.ok === false ? '×' : running ? '›' : '✓'}
-                      </span>
-                      <span className="trace-label">{s.label}</span>
-                      <span className="trace-time">{secs(running ? now - s.startedAt : s.ms!)}</span>
-                      {detail && <span className="trace-detail">{detail}</span>}
-                    </li>
-                  )
-                })}
-                {!loading && (
-                  <li className="total">
-                    <span className="trace-mark" aria-hidden="true" />
-                    <span className="trace-label">Total</span>
-                    <span className="trace-time">
-                      {secs(
-                        Math.max(...steps.map((s) => s.startedAt + (s.ms ?? 0))) - steps[0].startedAt,
-                      )}
-                    </span>
-                  </li>
-                )}
-              </ul>
-            )}
+            {traceList}
             {error && <p className="note error-note">{error}</p>}
             <div className="story-form-actions">
               <button
                 className="btn ghost"
                 onClick={showPrompt}
                 disabled={loading || !canRun}
-                title="See the exact instructions the story writer would get, without sending anything"
+                title="See the exact instructions that would be sent, without sending anything"
               >
                 See prompt
               </button>
-              <button className="btn ghost" onClick={onExit}>
-                Cancel
-              </button>
+              {pitchBlueprint ? (
+                <button
+                  className="btn ghost"
+                  disabled={loading}
+                  onClick={() => {
+                    setPitchBlueprint(null)
+                    setPitchFeedback('')
+                    setSteps([])
+                    setError('')
+                  }}
+                >
+                  ← Back
+                </button>
+              ) : (
+                <button className="btn ghost" onClick={onExit}>
+                  Cancel
+                </button>
+              )}
               <button
                 className="btn accent"
                 onClick={() => run()}
@@ -1931,15 +2290,20 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                       ? 'Next part'
                       : 'Start learning'
                     : continuing
-                      ? 'Continue story'
-                      : 'Generate story'}
+                      ? `Write Chapter ${nextChapterNum}`
+                      : pitchBlueprint
+                        ? pitchBlueprint.totalChapters === 1
+                          ? 'Write story'
+                          : 'Write Chapter 1'
+                        : chapters === 1
+                          ? 'Design story'
+                          : 'Design novel'}
               </button>
             </div>
             {preview && (
               <PromptPreview
-                brief={preview.brief}
-                input={preview.input}
-                onReroll={showPrompt}
+                data={preview.data}
+                onReroll={preview.reroll}
                 onClose={() => setPreview(null)}
               />
             )}
@@ -1971,28 +2335,39 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                 </button>
                 {fillError && <span className="note error-note">{fillError}</span>}
               </div>
-              {threads.map(({ root, parts }) => (
+              {threads.map(({ root, parts }) => {
+                const novel = root.novel
+                const isNovelComplete = !!novel && 1 + parts.length >= novel.totalChapters
+                return (
                 <div className="story-thread" key={root.id}>
                   <div className={`story-saved-row${root.finishedAt ? ' is-finished' : ''}`}>
                     <button className="story-saved-open" onClick={() => openStory(root)}>
                       <span className="story-saved-title">
                         {root.finishedAt && <span className="story-done" title="Finished">✓</span>}
-                        {root.title}
+                        {novel ? novel.bookTitle : root.title}
                       </span>
                       <span className="story-saved-meta">
-                        {root.kind === 'learn' ? 'Learn · ' : ''}
-                        {root.topic ? `${root.topic} · ` : ''}
+                        {novel
+                          ? novel.totalChapters === 1
+                            ? 'Short story · '
+                            : `Novel · ${1 + parts.length}/${novel.totalChapters} ch · `
+                          : root.kind === 'learn'
+                            ? 'Learn · '
+                            : ''}
+                        {novel && novel.totalChapters > 1 ? `Ch 1: ${root.title} · ` : root.topic ? `${root.topic} · ` : ''}
                         {new Date(root.createdAt).toLocaleDateString()} ·{' '}
                         {countWords(root.story, langCode)} words
                       </span>
                     </button>
-                    <button
-                      className="btn ghost small"
-                      title="Write the next part of this story"
-                      onClick={() => continueThread(root, parts)}
-                    >
-                      ✦ Continue
-                    </button>
+                    {((novel && !isNovelComplete) || root.kind === 'learn') && (
+                      <button
+                        className="btn ghost small"
+                        title={novel ? 'Write the next chapter' : 'Write the next part of this series'}
+                        onClick={() => continueThread(root, parts)}
+                      >
+                        {novel ? '✦ Next ch' : '✦ Continue'}
+                      </button>
+                    )}
                     <button
                       className="btn ghost small"
                       title={
@@ -2019,7 +2394,7 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                         <button className="story-saved-open" onClick={() => openStory(p)}>
                           <span className="story-saved-title">
                             {p.finishedAt && <span className="story-done" title="Finished">✓</span>}
-                            <span className="story-part-label">Part {number}</span> {p.title}
+                            <span className="story-part-label">{novel ? `Ch ${number}` : `Part ${number}`}</span> {p.title}
                           </span>
                           <span className="story-saved-meta">
                             {new Date(p.createdAt).toLocaleDateString()} ·{' '}
@@ -2036,7 +2411,8 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                       </div>
                     ))}
                 </div>
-              ))}
+                )
+              })}
             </div>
           )}
         </>
@@ -2044,34 +2420,42 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
         // The palette lives on the page, not the body, so the "N new" stat in
         // the header is painted the same colour as the words it counts.
         <div className="story-page" style={storyColorVars(settings.storyColors)}>
-          {(chainIdx > 0 || plan) && (
+          {isNovel && rootNovel!.totalChapters > 1 ? (
             <div className="story-part-badge">
-              Part {chainIdx + 1}
-              {plan && chainIdx < plan.length ? ` of ${plan.length}` : ''}
+              {rootNovel!.bookTitle} · Chapter {chainIdx + 1} of {rootNovel!.totalChapters}
             </div>
+          ) : (
+            (chainIdx > 0 || plan) && (
+              <div className="story-part-badge">
+                Part {chainIdx + 1}
+                {plan && chainIdx < plan.length ? ` of ${plan.length}` : ''}
+              </div>
+            )
           )}
           <h2 className="story-title">{story.title}</h2>
-          {prevPart?.bible?.logline && (
+          {(prevPart?.ledger?.chronicle.at(-1) ?? prevPart?.bible?.logline) && (
             <p className="story-previously">
-              <b>Previously</b> {prevPart.bible.logline}
-              {story.chosen && <em> You chose: {story.chosen}.</em>}
+              <b>Previously</b>{' '}
+              {prevPart!.ledger?.chronicle.at(-1) ?? prevPart!.bible?.logline}
+              {story.chosen && (
+                <em>
+                  {' '}
+                  {isNovel ? 'Your note' : 'You chose'}: {story.chosen}.
+                </em>
+              )}
             </p>
           )}
-          {/* The plot, in English, before the text: an advance organiser. A
-              reader who already knows what happens spends the reading on
-              the language instead of on decoding the events — which is the
-              point of reading in the first place. */}
-          {story.summary && (
-            <p className="story-summary">
-              <b>{story.kind === 'learn' ? 'In short' : 'The story'}</b> {story.summary}
-            </p>
-          )}
-          {/* The story arrives before the things that explain it. Say so, so a
-              missing summary or a word that takes a moment to define reads as
-              work still in progress rather than as something broken. */}
-          {/* Where this part sits in its Learn series — folded away, since it
-              is a map to come back to, not something to read before every
-              part. */}
+          {story.summary &&
+            (isNovel ? (
+              <details className="story-spoiler">
+                <summary>Chapter summary (spoilers)</summary>
+                <p>{story.summary}</p>
+              </details>
+            ) : (
+              <p className="story-summary">
+                <b>{story.kind === 'learn' ? 'In short' : 'The story'}</b> {story.summary}
+              </p>
+            ))}
           {plan && plan.length > 0 && (
             <details className="story-plan">
               <summary>The series</summary>
@@ -2084,14 +2468,80 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
               </ol>
             </details>
           )}
+          {isNovel && (story.scenePlan || story.ledger || rootNovel!.chapters.length > 1) && (
+            <details className="story-plan story-writers-notes">
+              <summary>Writer’s notes (spoilers)</summary>
+              <div className="writers-notes-body">
+                {story.scenePlan && (
+                  <div className="writers-notes-section">
+                    <div className="eyebrow">
+                      Chapter {story.scenePlan.chapterNumber} · {story.scenePlan.role}
+                    </div>
+                    {story.scenePlan.outlineRevisionNote && (
+                      <p className="note">Outline adjusted: {story.scenePlan.outlineRevisionNote}</p>
+                    )}
+                    <ol>
+                      {story.scenePlan.scenes.map((sc, i) => (
+                        <li key={i}>
+                          <b>{sc.setting}</b> ({sc.present.join(', ')}): {sc.action}{' '}
+                          <em>Shift: {sc.shift}</em>
+                        </li>
+                      ))}
+                    </ol>
+                    <p className="note">Closing beat: {story.scenePlan.endingImageOrBeat}</p>
+                  </div>
+                )}
+                {story.ledger && story.ledger.characters.length > 0 && (
+                  <div className="writers-notes-section">
+                    <div className="eyebrow">Character epistemic state</div>
+                    <ul>
+                      {story.ledger.characters.map((c) => (
+                        <li key={c.name}>
+                          <b>{c.name}</b> — {c.situation} ({c.emotionalState})
+                          {c.knows.length > 0 && <div>Knows: {c.knows.join(' · ')}</div>}
+                          {c.believesOrAssumes.length > 0 && (
+                            <div>Assumes: {c.believesOrAssumes.join(' · ')}</div>
+                          )}
+                          {c.hiding.length > 0 && <div>Hiding: {c.hiding.join(' · ')}</div>}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {story.ledger && story.ledger.setupStatus.length > 0 && (
+                  <div className="writers-notes-section">
+                    <div className="eyebrow">Setups</div>
+                    <ul>
+                      {story.ledger.setupStatus.map((s) => (
+                        <li key={s.id}>
+                          <b>{s.id}</b>: {s.status}
+                          {s.note ? ` — ${s.note}` : ''}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {rootNovel!.chapters.length > 1 && (
+                  <div className="writers-notes-section">
+                    <div className="eyebrow">Book roadmap</div>
+                    <ol>
+                      {rootNovel!.chapters.map((ch, i) => (
+                        <li
+                          key={ch.number}
+                          className={i === chainIdx ? 'is-current' : i < chainIdx ? 'is-done' : ''}
+                        >
+                          [{ch.role}] {ch.intention} <em>(End: {ch.endingFeel})</em>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+              </div>
+            </details>
+          )}
           {annotatingId === story.id && (
             <p className="story-annotating">Still looking up the words and the English…</p>
           )}
-          {/* Who's who, in English. A part picked up days later starts with a
-              cast the reader has half-forgotten — and names in an unfamiliar
-              script are the hardest thing to reconstruct from context. Taken
-              from the PREVIOUS part's bible, so it says who you already know
-              rather than spoiling who this part turns them into. */}
           {cast.length > 0 && (
             <div className="story-cast">
               <div className="eyebrow">Who’s who</div>
@@ -2100,7 +2550,7 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                   <li key={c.name}>
                     <b>{c.name}</b>
                     <span> — {c.role}</span>
-                    {c.wants && <em>. Wants {c.wants}.</em>}
+                    {c.bio && <em>. {c.bio}</em>}
                   </li>
                 ))}
               </ul>
@@ -2575,46 +3025,69 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
             </div>
           )}
 
-          {!nextPart && story.kind !== 'learn' && chain[0]?.goal && story.bible?.goalProgress && (
-            <p className="story-goal-progress">
-              <b>Towards your goal</b> {story.bible.goalProgress}
-            </p>
+          {!nextPart && isNovel && chainIdx + 1 < rootNovel!.totalChapters && (
+            <div className="story-next-chapter">
+              <div className="eyebrow">
+                Up next · Chapter {chainIdx + 2} of {rootNovel!.totalChapters}
+              </div>
+              <textarea
+                className="story-nudge-input"
+                value={nudge}
+                onChange={(e) => setNudge(e.target.value)}
+                placeholder="Note to the author (optional) — e.g. slow down for a quiet scene"
+                disabled={loading}
+              />
+              {traceList}
+              {error && <p className="note error-note">{error}</p>}
+              <div className="story-next-chapter-actions">
+                <button
+                  className="btn ghost small"
+                  disabled={loading}
+                  onClick={() => {
+                    if (chainGroup) continueThread(chainGroup.root, chainGroup.parts)
+                  }}
+                >
+                  Options…
+                </button>
+                <button
+                  className="btn accent"
+                  disabled={loading}
+                  onClick={() =>
+                    void runNovelChapter({
+                      blueprint: rootNovel!,
+                      rootId: chain[0].id,
+                      chapterNumber: chainIdx + 2,
+                      previous: story,
+                      register: chain[0].register ?? 'standard',
+                      nudgeText: nudge,
+                    })
+                  }
+                >
+                  {loading
+                    ? `${steps.find((s) => s.ms == null)?.label ?? 'Planning'}…`
+                    : `Write Chapter ${chainIdx + 2} →`}
+                </button>
+              </div>
+            </div>
           )}
 
-          {!nextPart && story.kind !== 'learn' && (story.nextChoices?.length ?? 0) > 0 && (
-            <div className="story-choices">
-              <div className="eyebrow">What happens next?</div>
-              {story.nextChoices!.map((choice) => (
-                <button
-                  key={choice}
-                  className="story-choice"
-                  disabled={loading}
-                  title="Write the next part this way"
-                  onClick={() => chooseNext(story, choice)}
-                >
-                  {choice}
-                </button>
-              ))}
-              <button
-                className="story-choice other"
-                disabled={loading}
-                onClick={() => {
-                  if (chainGroup) continueThread(chainGroup.root, chainGroup.parts)
-                }}
-              >
-                Something else…
-              </button>
+          {!nextPart && isNovel && chainIdx + 1 >= rootNovel!.totalChapters && (
+            <div className="story-the-end">
+              The End — “{rootNovel!.bookTitle}” ({rootNovel!.totalChapters}{' '}
+              {rootNovel!.totalChapters === 1 ? 'chapter' : 'chapters'})
             </div>
           )}
 
           {nextPart && (
             <div className="story-next">
-              <div className="eyebrow">Next part</div>
+              <div className="eyebrow">{isNovel ? 'Next chapter' : 'Next part'}</div>
               <button className="story-next-link" onClick={() => openStory(nextPart)}>
                 <span className="story-next-title">{nextPart.title}</span>
                 <span className="story-next-meta">
-                  Part {chainIdx + 2}
-                  {nextPart.chosen ? ` · you asked for: ${nextPart.chosen}` : ''}
+                  {isNovel ? `Chapter ${chainIdx + 2}` : `Part ${chainIdx + 2}`}
+                  {nextPart.chosen
+                    ? ` · ${isNovel ? 'your note' : 'you asked for'}: ${nextPart.chosen}`
+                    : ''}
                 </span>
               </button>
             </div>
@@ -2645,16 +3118,18 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                 {showTranslation ? 'Hide translation' : 'Show translation'}
               </button>
             )}
-            <button
-              className="btn ghost small"
-              title="Write the next part of this story"
-              onClick={() => {
-                const g = threads.find((t) => t.root.id === (story.parentId ?? story.id))
-                if (g) continueThread(g.root, g.parts)
-              }}
-            >
-              ✦ Continue story
-            </button>
+            {story.kind === 'learn' && (
+              <button
+                className="btn ghost small"
+                title="Write the next part of this series"
+                onClick={() => {
+                  const g = threads.find((t) => t.root.id === (story.parentId ?? story.id))
+                  if (g) continueThread(g.root, g.parts)
+                }}
+              >
+                ✦ Continue
+              </button>
+            )}
             <button
               className={`btn ghost small${story.finishedAt ? ' accent' : ''}`}
               title={

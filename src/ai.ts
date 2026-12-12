@@ -50,15 +50,16 @@ export interface CallMeta {
   rescued?: boolean
 }
 
-/** Which job a call is for, and how hard the model thinks about it. `story` is
- *  the one creative call; everything else is `fast` work over text that already
- *  exists. The server maps both to pinned models (see api/generate.ts). */
-type Tier = 'story' | 'fast'
-type Effort = 'minimal' | 'medium' | 'high'
+/** Which job a call is for, and how hard the model thinks about it. `plan` is
+ *  story architecture & chapter direction; `story` is the creative prose call;
+ *  everything else is `fast` work over text that already exists. The server maps
+ *  all three to pinned models (see api/generate.ts). */
+export type Tier = 'plan' | 'story' | 'fast'
+export type Effort = 'minimal' | 'medium' | 'high'
 
 /** All AI calls go through our /api/generate proxy — the Gemini key lives
  *  server-side, and so does the fallback to a second model. */
-async function callGeminiJson<T>(
+export async function callGeminiJson<T>(
   prompt: string,
   schema: object,
   opts: {
@@ -412,7 +413,7 @@ const GLOSSARY_SCHEMA = {
  *  thing a story needs — translation, glossary, names, the bible — is read off
  *  the finished text by its own pass, so the one creative call spends all of
  *  its attention on the story. */
-const STORY_SCHEMA = {
+export const STORY_SCHEMA = {
   type: 'OBJECT',
   properties: {
     title: { type: 'STRING' },
@@ -425,7 +426,6 @@ const BIBLE_SCHEMA = {
   type: 'OBJECT',
   properties: {
     characterNames: { type: 'ARRAY', items: { type: 'STRING' } },
-    nextChoices: { type: 'ARRAY', items: { type: 'STRING' } },
     bible: {
       type: 'OBJECT',
       properties: {
@@ -447,16 +447,6 @@ const BIBLE_SCHEMA = {
         facts: { type: 'ARRAY', items: { type: 'STRING' } },
         openThreads: { type: 'ARRAY', items: { type: 'STRING' } },
         terms: { type: 'ARRAY', items: { type: 'STRING' } },
-        goalProgress: { type: 'STRING' },
-        relationships: {
-          type: 'ARRAY',
-          items: {
-            type: 'OBJECT',
-            properties: { pair: { type: 'STRING' }, standing: { type: 'STRING' } },
-            required: ['pair', 'standing'],
-          },
-        },
-        seeds: { type: 'ARRAY', items: { type: 'STRING' } },
       },
       required: ['logline', 'cast', 'places', 'facts', 'openThreads'],
     },
@@ -470,29 +460,6 @@ export type StoryProse = Omit<Story, 'glossary' | 'translation' | 'summary'>
 
 /** What the writing call returns, before any other pass has read it. */
 export type StoryDraft = Pick<Story, 'title' | 'story'>
-
-/** How a serial part ends: on tension, or by settling it.
- *
- *  The reader reads serials, so the cadence is a TV season's: most parts end
- *  on something genuinely unresolved, roughly every third part pays the
- *  tension off, and a part that follows a resolution opens NEW trouble —
- *  which is why zero open threads always hooks. The roll is one number
- *  because the old ending machinery's mistake was not the idea but the
- *  elaboration: three modes, planned endings, and rules that outranked the
- *  reader's own steer. Here the steer always wins (the prompt says so), and
- *  the whole mechanism is this function. */
-export type SerialEnding = 'hook' | 'resolve'
-
-/** `troubleAge` is how many consecutive parts the current tension has been
- *  open, counting the part being continued. Trouble that opened only last
- *  part always survives this one — the eleven-part test run resolved its
- *  mother-in-law arc a single part after raising it, and an arc needs at
- *  least two parts of tension before paying off feels like anything. */
-export function pickSerialEnding(openThreads: number, troubleAge = 2): SerialEnding {
-  if (openThreads === 0) return 'hook'
-  if (troubleAge < 2) return 'hook'
-  return Math.random() < 1 / 3 ? 'resolve' : 'hook'
-}
 
 /** How hard the story's vocabulary may be.
  *
@@ -622,8 +589,8 @@ export const SUMMARY_MAX_WORDS = 50
  *  two minutes has stalled rather than being legitimately long — and cutting it
  *  short leaves room for the retry that usually succeeds. A piece that fails
  *  twice falls back to something readable rather than taking the pass down. */
-const CHUNK_BUDGET_MS = 120_000
-const CHUNK_TRIES = 2
+export const CHUNK_BUDGET_MS = 120_000
+export const CHUNK_TRIES = 2
 
 /** Words per translation call. The output is a whole English text, about as
  *  long as its input, so this sits with the simplifier rather than with the
@@ -1027,7 +994,7 @@ export function swappedWords(before: string, after: string, langCode: string | n
  *  Pieces run in parallel, and any piece that fails or comes back truncated
  *  falls back to its original text — a paragraph that is too hard beats a
  *  paragraph that is missing. */
-async function simplifyStory(opts: {
+export async function simplifyStory(opts: {
   deck: Deck
   story: string
   band: VocabBand
@@ -1267,7 +1234,7 @@ function friendSpec(language: string): string {
  *  constrains the LANGUAGE and says outright that the story is not to be
  *  simplified with it: left to itself, a model asked for a story "for a
  *  language learner" writes a children's story. */
-function levelSpec(
+export function levelSpec(
   language: string,
   band: VocabBand,
   kind: StoryKind = 'story',
@@ -1298,10 +1265,7 @@ const OUTLINE_SCHEMA = {
   required: ['parts'],
 }
 
-/** Plan a Learn series before its first part is written. Stories were made
- *  better by taking their plan away — a writer improvising a plot does better
- *  than one filling in beats — but an explanation is the opposite case: part
- *  four can only build on part two if someone decided what part two was. */
+/** Plan a Learn series before its first part is written. */
 async function planCourse(opts: {
   deck: Deck
   topic: string
@@ -1325,31 +1289,9 @@ async function planCourse(opts: {
   return (out.parts ?? []).map((p) => p.trim()).filter(Boolean).slice(0, 8)
 }
 
-/** The shapes a part can stop on. One instruction to "end on something
- *  unresolved" came back as the same ending every time — a question hanging
- *  in the last line — and a reader who can see the cliffhanger coming stops
- *  feeling it. None of these needs a bigger plot than the story has. */
-export const HOOK_SHAPES = [
-  `a question someone asks out loud that nobody answers yet`,
-  `a decision someone has just made, before the reader sees them act on it`,
-  `a message, a call or a person arriving — the reader sees who it is, not yet what they want`,
-  `one small thing someone notices that doesn't fit with what they were told`,
-  `something said that can't be taken back, and the moment right after it`,
-  `a quiet moment in which the reader understands something one of the people in it doesn't yet`,
-]
-
-/** Rolled once per part: the brief, its retry and any top-up must all be
- *  told the same ending. */
-function endingSpec(ending: SerialEnding, continuing = false): string {
-  if (ending === 'resolve')
-    return `End by settling the story, in a scene the reader watches, and let it change or cost someone something. No moral, no summary.`
-  const shape = HOOK_SHAPES[Math.floor(Math.random() * HOOK_SHAPES.length)]
-  return `End on something unresolved, so the reader wants the next part — a question about someone in it as much as about what happens, at a natural beat, not mid-scene. This time, stop on ${shape}. Keep it the size of this story: no sudden danger it hasn't earned${continuing ? ', and not the same kind of ending the previous part had' : ''}.`
-}
-
 /** Grow a story that came back short: hand the draft back and ask for the
  *  missing stretch, then splice it on. */
-async function extendStory(opts: {
+export async function extendStory(opts: {
   deck: Deck
   story: StoryDraft
   missingWords: number
@@ -1433,60 +1375,27 @@ function learnBiblePrompt(deck: Deck, text: string, previous?: StoryBible): stri
     .join('\n')
 }
 
-/** Read the story world off the finished text: who is in it, and what a later
- *  part must stay consistent with. Split out of the writing call so the writer
- *  only writes — bookkeeping is a reader's job, and a cheap one. */
-async function extractBible(opts: {
+/** Read what a Learn series part covered off the finished text so the next
+ *  part builds on it instead of repeating it. */
+async function extractLearnBible(opts: {
   deck: Deck
-  story: string
-  /** The world before this part, when it continues a serial. */
+  text: string
   previous?: StoryBible
-  kind: StoryKind
-  /** The reader's long-running goal for the serial, if they set one. */
-  goal?: string
   onMeta?: (m: CallMeta) => void
-}): Promise<{ characterNames: string[]; bible: StoryBible; nextChoices?: string[] }> {
-  const { deck, story, previous, kind, goal, onMeta } = opts
-  const prompt = kind === 'learn' ? learnBiblePrompt(deck, story, previous) : [
-    previous
-      ? `Below is the latest part of a serial story in ${deck.language}. Update the record of its world so the next part stays consistent.`
-      : `Below is a story in ${deck.language}. Record the state of its world so a next part could stay consistent with it.`,
-    previous
-      ? `The record before this part — carry forward what is still true, add what this part established, drop the questions it answered:\n${JSON.stringify(previous)}`
-      : '',
-    `Return "characterNames": every personal name used in the story, spelled exactly as in the text.`,
-    `And "bible": "logline" — ONE English sentence recapping what happened in this ${previous ? 'part' : 'story'}, shown to the reader as "Previously…" before the next part; "cast" — the named characters who still matter, each with their role, what they want, and "secret": what they know or have done that the others don't, as far as the story shows (empty if nothing); "places" — the locations; "facts" — at most 8 concrete details a later part must not contradict; "openThreads" — the questions the story leaves open. If it settles everything, openThreads is empty — never invent one.`,
-    `Also in the bible, "relationships": the pairs of people whose standing with each other matters to the story, at most 5 — "pair" as "A & B", and "standing": one short English phrase on how the two stand right now, which way this ${previous ? 'part' : 'story'} moved it (warmer, cooler, more tense, unchanged) and what did that. Only what the story shows; never invent a feeling.`,
-    `And "seeds": at most 6 small concrete things the story has planted and not yet paid off — an object, a habit, a promise, something left unsaid or unanswered.${previous ? ' Carry forward the earlier ones still waiting, drop any this part brought back and used up, and add the one or two this part planted.' : ''} Small things, not plot questions; those are openThreads.`,
-    goal
-      ? `The reader has a long-running goal for this serial: "${goal}". Give the bible a "goalProgress": ONE short English sentence on where the story now stands against that goal — what has been gained, lost or set up so far, and what still stands in the way. Honest: if this part moved away from it or did nothing for it, say so.`
-      : '',
-    `And "nextChoices": exactly three directions the next part could take, in English, each under 12 words, written as something that happens ("Rina tells her mother the truth"). Each follows from where this part ends and from what the people in it want. Make them genuinely different from each other: one quiet, one bold, one that surprises.${goal ? ' At least one moves towards the reader\'s goal, and none of them reaches it outright.' : ''} No spoilers of the secrets above — a choice is something the reader would want to see, not a reveal.`,
-    `Story:\n${story}`,
-  ]
-    .filter(Boolean)
-    .join('\n')
+}): Promise<{ characterNames: string[]; bible: StoryBible }> {
+  const { deck, text, previous, onMeta } = opts
   const out = await callGeminiJson<{
     characterNames: string[]
     bible: StoryBible
-    nextChoices?: string[]
-  }>(prompt, BIBLE_SCHEMA, {
+  }>(learnBiblePrompt(deck, text, previous), BIBLE_SCHEMA, {
     label: 'bible',
     budgetMs: CHUNK_BUDGET_MS,
     tries: CHUNK_TRIES,
     onMeta,
   })
-  const bible = out.bible ?? EMPTY_BIBLE
-  // A goal-less thread has no progress to report, whatever the model says.
-  if (!goal) delete bible.goalProgress
-  const nextChoices =
-    kind === 'learn'
-      ? undefined
-      : (out.nextChoices ?? []).map((c) => c.trim()).filter(Boolean).slice(0, 3)
   return {
     characterNames: out.characterNames ?? [],
-    bible,
-    ...(nextChoices && nextChoices.length > 0 ? { nextChoices } : {}),
+    bible: out.bible ?? EMPTY_BIBLE,
   }
 }
 
@@ -1526,9 +1435,9 @@ export function trimForRetry<T extends { story: string; bible?: StoryBible }>(fr
 }
 
 /** How close to the requested length is close enough to stop topping up. */
-const LENGTH_TOLERANCE = 0.9
+export const LENGTH_TOLERANCE = 0.9
 /** Cap on top-up passes — each one is another round-trip. */
-const MAX_EXTENSIONS = 2
+export const MAX_EXTENSIONS = 2
 
 /** Most words from the reader's bank handed to the writer. A handful it can
  *  actually use; hundreds only pull every story toward the same topics. */
@@ -1596,43 +1505,49 @@ export function createTrace(onProgress?: (steps: StoryStep[]) => void): Trace {
   return { steps, step }
 }
 
-/** Everything the writing call is told, and the rolls that went into it. */
-export interface StoryBrief {
-  /** The prompt sent to the writer. */
+export interface LearnDraftOpts {
+  deck: Deck
+  /** The words being learned. The writer sees a sample of these, not all. */
+  learningWords: string[]
+  /** How hard the vocabulary may be (see `VOCAB_BANDS`). */
+  vocabLevel: VocabLevel
+  topic?: string
+  lengthWords: number
+  continueFrom?: {
+    title: string
+    story: string
+    direction?: string
+    bible?: StoryBible
+    topic?: string
+  }
+  register?: StoryRegister
+  outline?: string[]
+  partIndex?: number
+  focusWords?: string[]
+  recurWords?: string[]
+  commonWords?: string[]
+  onDraft?: (draft: StoryDraft) => void | Promise<void>
+  onProgress?: (steps: StoryStep[]) => void
+}
+
+/** Everything the Learn writing call is told, and the word roll that went into it. */
+export interface LearnBrief {
   prompt: string
-  /** For a continuation: the same brief with the previous part cut down,
-   *  sent once if Gemini refuses the full one (see `trimForRetry`). */
   retryPrompt?: string
-  /** How the part was rolled to end (stories only). */
-  ending: SerialEnding
-  /** The brief's ending line, handed to any top-up. */
   endingLine: string
-  /** The reader's words the writer is asked to use, in priority order. */
   wanted: string[]
-  /** A new Learn thread whose series plan is made by its own call first —
-   *  the plan then appears in this prompt, which is shown here without it. */
   needsPlan: boolean
 }
 
-/** Build the writing call's prompt without sending it. `writeStoryDraft`
- *  sends what this returns; the prompt preview shows it. The random parts —
- *  the ending roll, the cliffhanger shape, the handful of bank words — are
- *  rolled afresh on every call, so two calls can differ in exactly those. */
-export function buildStoryBrief(opts: Parameters<typeof writeStoryDraft>[0]): StoryBrief {
+/** Build a Learn part's prompt without sending it. */
+export function buildLearnBrief(opts: LearnDraftOpts): LearnBrief {
   const { deck, learningWords, vocabLevel, lengthWords, continueFrom } = opts
-  const { avoidThemes = [], avoidNames = [], focusWords = [], recurWords = [] } = opts
+  const { focusWords = [], recurWords = [] } = opts
   const commonWords = (opts.commonWords ?? []).slice(0, MAX_COMMON_WORDS)
-  const { kind = 'story', register = 'standard', partIndex = 0 } = opts
+  const { register = 'standard', partIndex = 0 } = opts
   const topic = opts.topic?.trim()
-  const goal = kind === 'learn' ? undefined : opts.goal?.trim() || undefined
-  const ending =
-    opts.ending ??
-    pickSerialEnding(continueFrom?.bible?.openThreads?.length ?? 0, opts.troubleAge)
   const band = bandFor(vocabLevel)
 
-  // Forgotten words first, then the ones due again, then a random handful of
-  // the rest — a different handful each time, so stories don't keep landing
-  // on the same corner of the bank.
   const shuffled = [...learningWords].sort(() => Math.random() - 0.5)
   const wanted = [...new Set([...focusWords, ...commonWords, ...recurWords, ...shuffled])].slice(
     0,
@@ -1640,227 +1555,45 @@ export function buildStoryBrief(opts: Parameters<typeof writeStoryDraft>[0]): St
   )
   const steer = continueFrom?.direction?.trim()
   const threadTopic = continueFrom?.topic?.trim()
-  const endingLine = endingSpec(ending, !!continueFrom)
-
   const outline = opts.outline
-  const needsPlan = kind === 'learn' && !continueFrom && !outline && !!topic
+  const needsPlan = !continueFrom && !outline && !!topic
 
-  if (kind === 'learn') {
-    const briefFrom = (from: typeof continueFrom) =>
-      learnBrief({
-        language: deck.language,
-        band,
-        lengthWords,
-        topic: threadTopic || topic || '',
-        outline,
-        partIndex,
-        previous: from,
-        bible: from?.bible,
-        steer,
-        wanted,
-        register,
-      })
-    const brief = briefFrom(continueFrom)
-    return {
-      prompt: brief.prompt,
-      retryPrompt: continueFrom && briefFrom(trimForRetry(continueFrom)).prompt,
-      ending,
-      endingLine: brief.ending,
+  const briefFrom = (from: typeof continueFrom) =>
+    learnBrief({
+      language: deck.language,
+      band,
+      lengthWords,
+      topic: threadTopic || topic || '',
+      outline,
+      partIndex,
+      previous: from,
+      bible: from?.bible,
+      steer,
       wanted,
-      needsPlan,
-    }
-  }
-
-  // One short brief. Everything in it is either a real constraint (language,
-  // length, ending) or a craft ask — what makes a story worth reading. The
-  // bookkeeping a story also needs is done by other passes over the text.
-  // `from` is the part being continued, or a cut-down copy of it when
-  // Gemini refused the full one (see `trimForRetry`).
-  const storyBrief = (from: typeof continueFrom) => {
-    const bible = from?.bible
-    return [
-      from
-        ? `Write the next part of a serial story in ${deck.language}, about ${lengthWords} words. Continue from where the previous part ends — same people, same world — and make something new happen.`
-        : `Write a story in ${deck.language}, about ${lengthWords} words.`,
-      !from && topic ? `The reader asked for: "${topic}". The story must genuinely be this.` : '',
-      threadTopic
-        ? `The reader asked for "${threadTopic}" when this serial began; it stays that kind of story${steer ? ' unless their steer below takes it elsewhere' : ''}.`
-        : '',
-      from ? `Previous part, titled "${from.title}":\n${from.story}` : '',
-      bible
-        ? [
-            `Already true — don't contradict it, and don't re-introduce these people:`,
-            `Cast: ${bible.cast
-              .map((c) => `${c.name} (${c.role}; wants ${c.wants}${c.secret ? `; secretly: ${c.secret}` : ''})`)
-              .join('; ')}`,
-            bible.facts.length > 0 ? `Facts: ${bible.facts.join('; ')}` : '',
-            bible.openThreads.length > 0 ? `Open questions: ${bible.openThreads.join('; ')}` : '',
-            (bible.relationships?.length ?? 0) > 0
-              ? `How people stand with each other: ${bible.relationships!.map((r) => `${r.pair} — ${r.standing}`).join('; ')}`
-              : '',
-          ]
-            .filter(Boolean)
-            .join('\n')
-        : '',
-      // The slow thread. Trouble comes and goes every few parts; what a
-      // reader follows a serial for is two people getting closer or further
-      // apart, and that only works if it moves a step at a time.
-      from
-        ? `Let how two of these people stand with each other move ONE small step in this part — closer or further apart — through something one of them does, or doesn't do, for the other. Never a leap: trust, liking and grudges build slowly, across parts.`
-        : '',
-      (bible?.seeds?.length ?? 0) > 0
-        ? `Small things planted earlier and still waiting: ${bible!.seeds!.join('; ')}. Bring ONE of them back in this part so that it now matters, or means more than it did — in passing, without explaining the link. Leave the rest for later.`
-        : '',
-      from && (bible?.openThreads?.length ?? 0) === 0
-        ? `The previous part settled its story, so start new trouble early — a different kind from before.`
-        : '',
-      steer
-        ? `The reader steered this part: "${steer}". Follow it, whatever kind of steer it is — something that happens, a change of tone or genre, a jump in time, a focus on one person, how the part should end. Act on it early in this part. It outranks everything else in this brief, including the kind of story this began as, how big the trouble may be, and how to end.`
-        : '',
-      // The goal is a horizon, not a plot for this part: the serial cadence
-      // still decides how the part ends, and the steer still wins.
-      goal
-        ? [
-            `The reader has a long-running goal for this serial, to be worked towards over many parts: "${goal}".`,
-            from
-              ? `This part may move one step towards it, stall, or suffer a setback that makes it harder — whatever the story calls for. Never reach the whole goal in one part, and never forget it.${bible?.goalProgress ? ` Where it stands so far: ${bible.goalProgress}` : ''}${steer ? ' The reader\'s steer for this part comes first.' : ''}`
-              : `This is the first part: set the goal up — let the reader see what is wanted and what stands in the way — and do not reach it. One small step at most.`,
-          ].join('\n')
-        : '',
-      levelSpec(deck.language, band, 'story', register),
-      // Scale and pace are here because "a story of someone in Japan" came back
-      // as a thriller: a visa held hostage, a boss stealing from his own till to
-      // frame a worker, all inside the first part. Every craft ask below pulled
-      // toward more plot, and nothing said how much the story could hold.
-      from
-        ? steer
-          ? `Make the trouble the size the reader's steer calls for, and no bigger.`
-          : `Keep the trouble the size of the story the reader asked for. It can grow, but one step at a time — no crime, betrayal or conspiracy the story hasn't already earned.`
-        : `Make the trouble the size of what the reader asked for. Unless they asked for crime, danger or suspense, this is ordinary life: a choice, a misunderstanding, a small loss, something someone wants and isn't sure they can have — no crimes, betrayals, schemes or hidden money. This is the opening: let the reader get to know one person — their day, their habits, what they want and why — and let ONE thing change. One development, not a chain of revelations.`,
-      // The believability lines are here because a reader stopped believing a
-      // serial: a killer, caught, accused her escaped victim with her garden full
-      // of bodies — a turn bought by making a clever character act against
-      // everything she knew. A twist is only worth something if it costs no one
-      // their sense.
-      [
-        `What makes it worth reading:`,
-        `- someone who wants something specific, and what it costs them to go after it`,
-        `- people who act on what they want and what they know. Nobody does something foolish so the plot can happen: a dangerous person is clever, a cornered one acts in their own interest. If someone does something strange, they have a reason the reader can see, or will`,
-        `- a moment that changes how the reader sees someone — it can be small: a kindness, a lie told to spare someone, a detail that gives away a past. It follows from what is already in the story. Never a coincidence, never someone suddenly acting out of character`,
-        `- people who say less than they mean; show what they feel through what they do and say, never by naming the feeling`,
-        `- one or two concrete details that belong only to this story, and let one come back later meaning more than it did`,
-        `- plain words can still be beautiful: an exact image, and a short sentence landing after longer ones`,
-        `- room to be funny: people are funny without meaning to be — a dry remark, a small embarrassment, a habit that drives someone else mad. One light moment even in a serious part, coming from who these people are, never from wordplay or a joke that needs explaining`,
-      ].join('\n'),
-      from
-        ? `Before writing, ask of each person: knowing what they know now, what would they really do next? Start there, not from the twist you want.`
-        : '',
-      from
-        ? `At most one new named character.`
-        : `Two or three named characters, with names natural for ${deck.language} speakers.`,
-      endingLine,
-      `Separate paragraphs with a blank line.`,
-      wanted.length > 0 ? `Use some of these words where they fit naturally: ${wanted.join(', ')}` : '',
-      !from && avoidThemes.length > 0
-        ? `Recent stories were about: ${avoidThemes.join('; ')}. Make this one different.`
-        : '',
-      !from && avoidNames.length > 0
-        ? `Don't reuse these names: ${avoidNames.join(', ')}.`
-        : '',
-      `Return a short title and the story, both in ${deck.language}.`,
-    ]
-      .filter(Boolean)
-      .join('\n')
-  }
-
+      register,
+    })
+  const brief = briefFrom(continueFrom)
   return {
-    prompt: storyBrief(continueFrom),
-    retryPrompt: continueFrom && storyBrief(trimForRetry(continueFrom)),
-    ending,
-    endingLine,
+    prompt: brief.prompt,
+    retryPrompt: continueFrom && briefFrom(trimForRetry(continueFrom)).prompt,
+    endingLine: brief.ending,
     wanted,
     needsPlan,
   }
 }
 
-export async function writeStoryDraft(
-  opts: {
-    deck: Deck
-    /** The words being learned. The writer sees a sample of these, not all. */
-    learningWords: string[]
-    /** How hard the story's vocabulary may be (see `VOCAB_BANDS`). */
-    vocabLevel: VocabLevel
-    topic?: string
-    lengthWords: number
-    /** Summaries of the learner's previous stories — steer clear of their themes. */
-    avoidThemes?: string[]
-    /** Character names the learner's recent stories used — pick new ones. */
-    avoidNames?: string[]
-    /** Continue this existing story instead of starting a fresh one. `direction`
-     *  is the reader's optional steer for what should happen next, `bible` the
-     *  world state the previous part left behind, `topic` what the reader asked
-     *  for when the thread began — the genre anchor. */
-    continueFrom?: {
-      title: string
-      story: string
-      direction?: string
-      bible?: StoryBible
-      topic?: string
-    }
-    /** How this part ends. Rolled from the thread's open tension when not
-     *  given (see `pickSerialEnding`); a caller (or the lab) may force it. */
-    ending?: SerialEnding
-    /** Consecutive parts the current trouble has been open (see
-     *  `pickSerialEnding`). Omitted = old enough to resolve. */
-    troubleAge?: number
-    /** Story (the default) or a real topic explained — see `StoryKind`. */
-    kind?: StoryKind
-    /** Standard (the default), casual speech, or told aloud by a friend — see
-     *  `StoryRegister`. */
-    register?: StoryRegister
-    /** Learn threads: the series plan, from the root. Planned here when a new
-     *  Learn thread starts without one. */
-    outline?: string[]
-    /** Learn threads: which part of the plan this is, from 0 — the number of
-     *  parts the thread already has. */
-    partIndex?: number
-    /** Words the learner keeps forgetting — first in line for the story. */
-    focusWords?: string[]
-    /** Words met in earlier stories and due to be met again (see
-     *  `dueForRecurrence`) — next in line after the focus words. */
-    recurWords?: string[]
-    /** Everyday words the reader has never met — the commonest ones first
-     *  (see `unmetCommon`). A few get in ahead of the bank's random handful:
-     *  a word everyone says is worth more than one the deck happens to hold. */
-    commonWords?: string[]
-    /** Story threads: the reader's loose, long-running goal for the serial —
-     *  worked towards across parts, never reached in one. */
-    goal?: string
-    /** Called with the story the moment it exists, before the passes that only
-     *  improve it. The caller saves it here, so nothing that has been written
-     *  can be lost to a top-up, a vocabulary edit or a closed tab. */
-    onDraft?: (draft: StoryDraft) => void | Promise<void>
-    /** Called with the running trace whenever a pass starts or finishes, so the
-     *  UI can show what the wait is for and what each pass cost. */
-    onProgress?: (steps: StoryStep[]) => void
-  },
-  /** Passed when the caller runs both halves and wants one shared trace. */
-  trace?: Trace,
-): Promise<StoryProse> {
+export async function writeLearnDraft(opts: LearnDraftOpts, trace?: Trace): Promise<StoryProse> {
   const { deck, lengthWords, continueFrom } = opts
-  const { kind = 'story', register = 'standard' } = opts
+  const { register = 'standard' } = opts
   const topic = opts.topic?.trim()
-  const goal = kind === 'learn' ? undefined : opts.goal?.trim() || undefined
   const bible = continueFrom?.bible
   const langCode = langCodeFor(deck.language)
   const band = bandFor(opts.vocabLevel)
   const steer = continueFrom?.direction?.trim()
   const { step } = trace ?? createTrace(opts.onProgress)
 
-  // A new Learn thread is planned before it is written. Best-effort: without
-  // a plan the part is still written, it just can't promise what comes next.
   const planned =
-    kind === 'learn' && !continueFrom && !opts.outline && topic
+    !continueFrom && !opts.outline && topic
       ? await step(
           'plan',
           'Planning the series',
@@ -1873,107 +1606,81 @@ export async function writeStoryDraft(
       : undefined
   const outline = opts.outline ?? (planned && planned.length > 0 ? planned : undefined)
 
-
-  // Everything the writer is told, built in one place so the prompt preview
-  // shows exactly what would be sent (see `buildStoryBrief`).
-  const brief = buildStoryBrief({ ...opts, outline })
+  const brief = buildLearnBrief({ ...opts, outline })
   const { wanted } = brief
-  const prose = await writeAndPolish(brief.prompt, brief.endingLine, brief.retryPrompt)
-  return planned && planned.length > 0 ? { ...prose, outline: planned } : prose
 
+  const write = (key: string, label: string, prompt: string) =>
+    step(
+      key,
+      label,
+      (onMeta) =>
+        callGeminiJson<StoryDraft>(prompt, STORY_SCHEMA, {
+          tier: 'story',
+          effort: 'medium',
+          label: key,
+          onMeta,
+        }),
+      (p) => `${countWords(p.story, langCode)} of ${lengthWords} words`,
+    )
+  let draft = await write('write', 'Writing', brief.prompt).catch((e) => {
+    if (!brief.retryPrompt || !isRefusal(e)) throw e
+    console.warn('[story] write refused — retrying with only the end of the previous part')
+    return write('write-short', 'Writing again from a shorter recap', brief.retryPrompt)
+  })
+  await opts.onDraft?.(draft)
 
-  /** Write to a brief, then the passes every draft gets: top-ups while it is
-   *  short, the vocabulary edit and the world record. `endingLine` is the
-   *  brief's ending, handed to the top-up, whose text becomes the new end.
-   *  `retryPrompt`, for a continuation, is the brief with the previous part
-   *  cut down — tried once if Gemini refuses the full one. */
-  async function writeAndPolish(
-    prompt: string,
-    endingLine: string,
-    retryPrompt?: string,
-  ): Promise<StoryProse> {
-    const write = (key: string, label: string, brief: string) =>
-      step(
-        key,
-        label,
+  for (let pass = 0; pass < MAX_EXTENSIONS; pass++) {
+    const have = countWords(draft.story, langCode)
+    if (have >= lengthWords * LENGTH_TOLERANCE) break
+    try {
+      draft = await step(
+        `extend-${pass + 1}`,
+        `Making it longer (${have} of ${lengthWords} words)`,
         (onMeta) =>
-          callGeminiJson<StoryDraft>(brief, STORY_SCHEMA, {
-            tier: 'story',
-            effort: 'medium',
-            label: key,
+          extendStory({
+            deck,
+            story: draft,
+            missingWords: Math.max(40, lengthWords - have),
+            band,
+            kind: 'learn',
+            ending: brief.endingLine,
+            steer,
+            register,
             onMeta,
           }),
         (p) => `${countWords(p.story, langCode)} of ${lengthWords} words`,
       )
-    let draft = await write('write', 'Writing', prompt).catch((e) => {
-      if (!retryPrompt || !isRefusal(e)) throw e
-      console.warn('[story] write refused — retrying with only the end of the previous part')
-      return write('write-short', 'Writing again from a shorter recap', retryPrompt)
-    })
-    // Everything above this line is irreplaceable; everything below it is
-    // improvement. Hand it over before going on.
-    await opts.onDraft?.(draft)
-
-    // Models can't count their own words, so a draft can land short. Measure it
-    // the way the reader does and, while it's short, ask for the missing stretch.
-    for (let pass = 0; pass < MAX_EXTENSIONS; pass++) {
-      const have = countWords(draft.story, langCode)
-      if (have >= lengthWords * LENGTH_TOLERANCE) break
-      try {
-        draft = await step(
-          `extend-${pass + 1}`,
-          `Making it longer (${have} of ${lengthWords} words)`,
-          (onMeta) =>
-            extendStory({
-              deck,
-              story: draft,
-              missingWords: Math.max(40, lengthWords - have),
-              band,
-              kind,
-              ending: endingLine,
-              steer,
-              register,
-              onMeta,
-            }),
-          (p) => `${countWords(p.story, langCode)} of ${lengthWords} words`,
-        )
-      } catch {
-        // A failed top-up shouldn't cost the reader the story they already have.
-        break
-      }
+    } catch {
+      break
     }
-
-    // Two passes over the finished text, together. The vocabulary edit swaps
-    // words and leaves events and names alone, so the bible can be read from the
-    // text before it — and neither waits for the other.
-    //
-    // Both are best-effort: a story that is written and readable is never lost to
-    // a pass that was only meant to polish or record it.
-    const written = draft.story
-    const [story, world] = await Promise.all([
-      step(
-        'simplify',
-        'Making the words easier',
-        (onMeta) => simplifyStory({ deck, story: written, band, kind, register, keepWords: wanted, onMeta }),
-        (after) => `${swappedWords(written, after, langCode)} words swapped out`,
-      ).catch(() => {
-        console.warn('[story] simplify failed — the story stands as written')
-        return written
-      }),
-      step(
-        'bible',
-        'Noting who and what',
-        (onMeta) => extractBible({ deck, story: written, previous: bible, kind, goal, onMeta }),
-        (w) => `${w.characterNames.length} names, ${w.bible.openThreads.length} open threads`,
-      ).catch(() => {
-        console.warn('[story] bible failed — carrying the previous one forward')
-        const kept = bible ?? EMPTY_BIBLE
-        return { characterNames: kept.cast.map((c) => c.name), bible: kept }
-      }),
-    ])
-
-    return { title: draft.title, story, ...world }
   }
+
+  const written = draft.story
+  const [story, world] = await Promise.all([
+    step(
+      'simplify',
+      'Making the words easier',
+      (onMeta) =>
+        simplifyStory({ deck, story: written, band, kind: 'learn', register, keepWords: wanted, onMeta }),
+      (after) => `${swappedWords(written, after, langCode)} words swapped out`,
+    ).catch(() => {
+      console.warn('[story] simplify failed — the text stands as written')
+      return written
+    }),
+    step(
+      'bible',
+      'Noting who and what',
+      (onMeta) => extractLearnBible({ deck, text: written, previous: bible, onMeta }),
+      (w) => `${w.characterNames.length} names, ${w.bible.openThreads.length} open threads`,
+    ).catch(() => {
+      console.warn('[story] bible failed — carrying the previous one forward')
+      const kept = bible ?? EMPTY_BIBLE
+      return { characterNames: kept.cast.map((c) => c.name), bible: kept }
+    }),
+  ])
+
+  const prose: StoryProse = { title: draft.title, story, ...world }
+  return planned && planned.length > 0 ? { ...prose, outline: planned } : prose
 }
 
 /** The Learn brief: what the writing call is told when the thread explains a
@@ -2098,31 +1805,27 @@ export async function annotateStory(
   return { translation, summary, glossary }
 }
 
-/** Both halves, in order — one story, fully annotated, in one await. What the
- *  story lab and any caller that has nothing to do with a half-finished story
- *  wants; the app itself runs the halves separately so the reader can start
- *  reading at the end of the first one. */
-export async function generateStory(
-  opts: Parameters<typeof writeStoryDraft>[0] & {
+/** Both halves, in order — one Learn part, fully annotated, in one await. */
+export async function generateLearnPart(
+  opts: LearnDraftOpts & {
     /** The reader's known words, for deciding what the glossary marks as new. */
     knownWords: string[]
     knownGlossary?: GlossaryEntry[]
   },
 ): Promise<Story> {
   const trace = createTrace(opts.onProgress)
-  const prose = await writeStoryDraft(opts, trace)
+  const prose = await writeLearnDraft(opts, trace)
   const { translation, summary, glossary } = await annotateStory(
     {
       deck: opts.deck,
       prose,
       bankWords: [...opts.knownWords, ...opts.learningWords],
       knownGlossary: opts.knownGlossary,
-      kind: opts.kind,
+      kind: 'learn',
     },
     trace,
   )
   const { steps } = trace
-  // Wall clock, not the sum of the passes: the last two ran together.
   const total = Math.max(...steps.map((s) => s.startedAt + (s.ms ?? 0))) - steps[0].startedAt
   console.log(`[story] done in ${(total / 1000).toFixed(1)}s`, steps)
   return { ...prose, translation, glossary, summary }

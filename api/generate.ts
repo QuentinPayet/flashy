@@ -3,10 +3,10 @@ import { isAuthed } from './_lib/auth.js'
 
 const BASE = 'https://generativelanguage.googleapis.com/v1beta'
 
-/** Which job a request is for. `story` is the one creative call — writing the
- *  story itself. `fast` is everything else: translating, glossing, auditing,
- *  extracting — mechanical work over text that already exists. */
-type Tier = 'story' | 'fast'
+/** Which job a request is for. `plan` designs the novel architecture and
+ *  chapter scene plans (Pro-class reasoning). `story` writes the prose. `fast`
+ *  is everything else: translating, glossing, auditing, updating the ledger. */
+type Tier = 'plan' | 'story' | 'fast'
 
 /** Pinned model ids, overridable per environment. Pinned on purpose: the
  *  `-latest` aliases moved under us and pulled in runtime discovery, warm-up
@@ -16,6 +16,7 @@ type Tier = 'story' | 'fast'
  *  Checked against this key on 2026-09-23: `gemini-flash-latest` resolved to
  *  gemini-3.8-flash, and neither it nor 3.7 accepts thinkingLevel MINIMAL. */
 function modelFor(tier: Tier): string {
+  if (tier === 'plan') return process.env.PLAN_MODEL || 'gemini-3.1-pro-preview'
   return tier === 'story'
     ? process.env.STORY_MODEL || 'gemini-3.8-flash'
     : process.env.FAST_MODEL || 'gemini-3.8-flash'
@@ -166,7 +167,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (typeof prompt !== 'string' || !prompt || typeof schema !== 'object' || !schema) {
     return res.status(400).json({ error: 'Expected { prompt, schema }.' })
   }
-  const tier: Tier = rawTier === 'story' ? 'story' : 'fast'
+  const tier: Tier = rawTier === 'plan' || rawTier === 'story' ? rawTier : 'fast'
   // An explicit effort wins; otherwise the reader's "think harder" setting.
   const effort: Effort =
     rawEffort === 'minimal' || rawEffort === 'medium' || rawEffort === 'high'
@@ -190,7 +191,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   const primary = modelFor(tier)
   const fallback = fallbackModel()
-  const models = fallback === primary ? [primary] : [primary, fallback]
+  const models =
+    tier === 'plan'
+      ? [...new Set([primary, modelFor('story'), fallback])]
+      : [...new Set([primary, fallback])]
   let fellBack = false
 
   try {
