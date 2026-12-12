@@ -2364,6 +2364,52 @@ export async function gradeTranslation(opts: {
   return callGeminiJson(prompt, GRADE_SCHEMA)
 }
 
+const EXPLAIN_SENTENCE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    translation: { type: 'STRING' },
+    nuance: { type: 'STRING' },
+  },
+  required: ['translation', 'nuance'],
+}
+
+/** Translate one sentence in context and briefly explain its particle, register,
+ *  or phrasing nuance for an intermediate+ learner. */
+export async function explainSentence(opts: {
+  deck: Deck
+  sentence: string
+  context?: string
+}): Promise<{ translation: string; nuance: string }> {
+  const { deck, sentence, context } = opts
+  const isId = langCodeFor(deck.language) === 'id'
+  const prompt = [
+    `A learner reading a ${deck.language} story tapped a word in this sentence and wants the sentence translated and explained.`,
+    context?.trim() ? `Surrounding context:\n${context.trim()}` : '',
+    `Target sentence:\n"${sentence.trim()}"`,
+    `Return:`,
+    `- "translation": natural, idiomatic English translation of the exact target sentence (use the surrounding context only to resolve pronouns and tone).`,
+    `- "nuance": 1–2 concise plain-English sentences explaining what gives this sentence its real flavor or subtext (${isId ? 'e.g. spoken particles like kok, sih, lho, dong, deh, padahal, aja; politeness/register; implied emotion; or affix nuance' : 'particles, register, idioms, or phrasing nuance'}). Return an empty string "" if the sentence is completely literal and straightforward.`,
+  ]
+    .filter(Boolean)
+    .join('\n')
+
+  const out = await callGeminiJson<{ translation: string; nuance: string }>(
+    prompt,
+    EXPLAIN_SENTENCE_SCHEMA,
+    {
+      tier: 'fast',
+      effort: 'minimal',
+      label: 'explain-sentence',
+      budgetMs: 30_000,
+      tries: 2,
+    },
+  )
+  return {
+    translation: (out.translation ?? '').trim(),
+    nuance: (out.nuance ?? '').trim(),
+  }
+}
+
 export class ApiError extends Error {
   status: number
 

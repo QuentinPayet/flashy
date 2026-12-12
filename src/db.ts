@@ -173,6 +173,19 @@ export interface NovelChapterPlan {
   focusCharacters: string[]
 }
 
+export type NovelVibe =
+  | 'auto'
+  | 'slice_of_life'
+  | 'mystery'
+  | 'romance'
+  | 'workplace'
+  | 'comedy'
+  | 'thriller'
+  | 'historical'
+  | 'erotica'
+  | 'violent'
+  | 'supernatural'
+
 /** Static canon and living chapter roadmap for a planned V2 novel/story,
  *  stored on the root SavedStory row. */
 export interface NovelBlueprint {
@@ -185,6 +198,7 @@ export interface NovelBlueprint {
   centralQuestion: string
   endingDestination: string
   totalChapters: number
+  vibe?: NovelVibe
   pov: 'first' | 'third'
   narratorName?: string
   cast: NovelCharacter[]
@@ -327,6 +341,10 @@ export interface SavedStory {
   /** Reading marker: index of the word (Nth tappable word in the story) the
    *  reader stopped at. One per story. Plain property, not indexed. */
   bookmark?: number
+  /** Automatically saved scroll word index (separate from manual bookmark). Plain. */
+  autoPosition?: number
+  /** Cached per-sentence English translation & nuance notes, keyed by trimmed sentence. Plain. */
+  sentenceNotes?: Record<string, { translation: string; nuance: string }>
   /** When the story was last opened for reading — drives the homepage
    *  "continue reading" shortcut. Plain property, not indexed. */
   lastOpenedAt?: number
@@ -574,6 +592,8 @@ export interface AppSettings {
   storyLength: number
   /** Book length preset (chapters: 1, 5, 10, 15), remembered across sessions. */
   storyChapters: number
+  /** Preferred genre/vibe preset for new novels. */
+  storyVibe: NovelVibe
   /** The Apps Script web app that writes the word bank into a Google Sheet
    *  (see `sheets.ts`). Empty = not connected. */
   sheetUrl: string
@@ -611,6 +631,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   storyRegister: 'standard',
   storyLength: 2000,
   storyChapters: 5,
+  storyVibe: 'auto',
   sheetUrl: '',
   sheetLastSync: 0,
   sheetLastAttempt: 0,

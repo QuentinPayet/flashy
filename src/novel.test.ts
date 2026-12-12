@@ -193,20 +193,51 @@ describe('buildNovelProsePrompt', () => {
 })
 
 describe('buildArchitectPrompt & buildDirectorPrompt', () => {
-  it('includes chapter count and spoiler-free public field rules in architect prompt', () => {
+  it('includes chapter count, vibe guidance, dramatic irony, Indonesian texture, and spoiler-free rules', () => {
     const prompt = buildArchitectPrompt({
       deck: SAMPLE_DECK,
       topic: 'two siblings inherit a warung',
       totalChapters: 5,
       lengthWords: 2000,
       register: 'casual',
+      vibe: 'mystery',
     })
     expect(prompt).toContain('5-chapter novel')
     expect(prompt).toContain('~2000 words each')
+    expect(prompt).toContain('VIBE — Mystery')
+    expect(prompt).toContain('DRAMATIC IRONY')
+    expect(prompt).toContain('INDONESIAN CULTURAL TEXTURE')
     expect(prompt).toContain('SPOILER-FREE PUBLIC FIELDS')
   })
 
-  it('scales director scene budget to 4 to 6 scenes for 2000-word chapters and checks prop continuity', () => {
+  it('includes guidance and honors vibe intensity for erotica, violent, supernatural, and historical vibes', () => {
+    const vibeCases = [
+      ['erotica', 'VIBE — Erotica', true],
+      ['violent', 'VIBE — Violent', true],
+      ['supernatural', 'VIBE — Supernatural', true],
+      ['historical', 'VIBE — Historical', false],
+    ] as const
+
+    for (const [vibe, expectedGuidance, intenseVibe] of vibeCases) {
+      const prompt = buildArchitectPrompt({
+        deck: SAMPLE_DECK,
+        topic: 'night market encounter',
+        totalChapters: 4,
+        lengthWords: 2000,
+        register: 'casual',
+        vibe,
+      })
+      expect(prompt).toContain(expectedGuidance)
+      if (intenseVibe) {
+        expect(prompt).toContain(`matching the chosen "${vibe}" vibe`)
+        expect(prompt).not.toContain('keep the stakes grounded in ordinary human life')
+      } else {
+        expect(prompt).toContain('keep the stakes grounded in ordinary human life')
+      }
+    }
+  })
+
+  it('scales director scene budget to 4 to 6 scenes for 2000-word chapters and checks subtext + prop continuity', () => {
     const { prompt, planned } = buildDirectorPrompt({
       blueprint: SAMPLE_BLUEPRINT,
       chapterNumber: 2,
@@ -215,6 +246,34 @@ describe('buildArchitectPrompt & buildDirectorPrompt', () => {
     })
     expect(planned.number).toBe(2)
     expect(prompt).toContain('4 to 6 full, unhurried scenes')
+    expect(prompt).toContain('SUBTEXT & MICRO-HOOKS')
     expect(prompt).toContain('PROP & DETAIL CONTINUITY')
+  })
+
+  it('includes Indonesian cultural/chat texture guidance in prose prompt', () => {
+    const scenePlan: ScenePlan = {
+      chapterNumber: 1,
+      role: 'grounding',
+      scenes: [
+        {
+          setting: 'Warung',
+          present: ['Raka'],
+          characterPositions: [{ name: 'Raka', sceneGoal: 'Check texts', epistemicLimit: 'None' }],
+          action: 'Raka reads a message.',
+          shift: 'Decides to stay.',
+        },
+      ],
+      endingImageOrBeat: 'Raka pockets the phone.',
+    }
+    const prompt = buildNovelProsePrompt({
+      deck: SAMPLE_DECK,
+      blueprint: SAMPLE_BLUEPRINT,
+      scenePlan,
+      lengthWords: 2000,
+      vocabLevel: 3,
+      register: 'casual',
+    })
+    expect(prompt).toContain('WhatsApp messages')
+    expect(prompt).toContain('sungkan/basa-basi')
   })
 })

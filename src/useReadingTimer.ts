@@ -19,30 +19,136 @@ export interface ReadingTimer {
   adopt: (story: { id: number; wordsRead?: number } | null) => void
   /** The reader stopped the clock by hand. Words still count; time doesn't. */
   paused: boolean
+  /** Auto-paused after `IDLE_MS` with no reading activity. */
+  idle: boolean
+  /** Automatically suspended while doing non-reading activities (translation,
+   *  word family, mnemonic, generating, or typing a note). */
+  suspended: boolean
   togglePause: () => void
 }
 
-/** How long the reader can go without scrolling, tapping or typing before the
- *  clock stops. A phone screen holds 100–150 words, which at a learner's pace
- *  is a couple of minutes of reading with nothing to touch. */
-export const IDLE_MS = 2 * 60 * 1000
+/** How long the reader can go without reading activity before the clock
+ *  auto-pauses into `idle`. */
+export const IDLE_MS = 60 * 1000
 
-/** Whether this second is reading. A story on screen is not enough: the clock
- *  used to run whenever one was open and visible, so a phone put down on a
- *  story counted until the screen locked itself, and a story left in a desktop
- *  window counted while its reader worked in another. Now the window must be
- *  the one in use and the reader must have done something in the last
- *  `IDLE_MS` — or be having the story read to them, which needs no touch. */
-export function countsAsReading(o: {
+/** How much of an unconfirmed stretch is kept when timing out into `idle`
+ *  (or when backgrounded/unfocused). Everything past this is rolled back so
+ *  forgetting to lock or pause never inflates reading time. */
+export const IDLE_GRACE_MS = 20 * 1000
+
+export interface ClockState {
+  confirmedMs: number
+  pendingStartMs: number | null
+  aloudAtMs: number | null
+  idle: boolean
+}
+
+export interface ClockEnv {
+  now: number
+  active: boolean
   hidden: boolean
   focused: boolean
-  sinceActivityMs: number
   readingAloud: boolean
-  /** Stopped by hand: nothing counts, not even a story read aloud. */
-  paused?: boolean
-}): boolean {
-  if (o.paused || o.hidden || !o.focused) return false
-  return o.readingAloud || o.sinceActivityMs < IDLE_MS
+  paused: boolean
+  suspended: boolean
+}
+
+export function initialClockState(): ClockState {
+  return { confirmedMs: 0, pendingStartMs: null, aloudAtMs: null, idle: false }
+}
+
+export function displayMs(state: ClockState, now: number): number {
+  const pending =
+    state.pendingStartMs != null ? Math.min(IDLE_MS, Math.max(0, now - state.pendingStartMs)) : 0
+  return state.confirmedMs + pending
+}
+
+export function clockTick(state: ClockState, env: ClockEnv): ClockState {
+  if (!env.active || env.paused || env.suspended || env.hidden || !env.focused) {
+    if (state.pendingStartMs != null) {
+      const elapsed = Math.max(0, env.now - state.pendingStartMs)
+      const credit =
+        elapsed >= IDLE_MS
+          ? IDLE_GRACE_MS
+          : env.hidden || !env.focused
+            ? Math.min(elapsed, IDLE_GRACE_MS)
+            : elapsed
+      return {
+        confirmedMs: state.confirmedMs + credit,
+        pendingStartMs: null,
+        aloudAtMs: null,
+        idle: state.idle,
+      }
+    }
+    if (state.aloudAtMs != null) return { ...state, aloudAtMs: null }
+    return state
+  }
+
+  if (env.readingAloud) {
+    let confirmed = state.confirmedMs
+    if (state.pendingStartMs != null) {
+      const elapsed = Math.max(0, env.now - state.pendingStartMs)
+      confirmed += elapsed >= IDLE_MS ? IDLE_GRACE_MS : elapsed
+    }
+    if (state.aloudAtMs != null) {
+      confirmed += Math.min(5000, Math.max(0, env.now - state.aloudAtMs))
+    }
+    return { confirmedMs: confirmed, pendingStartMs: null, aloudAtMs: env.now, idle: false }
+  }
+
+  if (state.aloudAtMs != null) {
+    return { confirmedMs: state.confirmedMs, pendingStartMs: env.now, aloudAtMs: null, idle: false }
+  }
+  if (state.idle) {
+    return state.pendingStartMs != null ? { ...state, pendingStartMs: null } : state
+  }
+  if (state.pendingStartMs == null) {
+    return { ...state, pendingStartMs: env.now }
+  }
+  if (env.now - state.pendingStartMs >= IDLE_MS) {
+    return {
+      confirmedMs: state.confirmedMs + IDLE_GRACE_MS,
+      pendingStartMs: null,
+      aloudAtMs: null,
+      idle: true,
+    }
+  }
+  return state
+}
+
+export function clockActivity(state: ClockState, env: ClockEnv): ClockState {
+  if (!env.active || env.hidden || !env.focused || env.paused || env.suspended) return state
+  if (env.readingAloud) {
+    return state.idle ? { ...state, idle: false } : state
+  }
+  if (state.pendingStartMs != null) {
+    const elapsed = Math.max(0, env.now - state.pendingStartMs)
+    const credit = elapsed >= IDLE_MS ? IDLE_GRACE_MS : elapsed
+    return {
+      confirmedMs: state.confirmedMs + credit,
+      pendingStartMs: env.now,
+      aloudAtMs: null,
+      idle: false,
+    }
+  }
+  return {
+    confirmedMs: state.confirmedMs,
+    pendingStartMs: env.now,
+    aloudAtMs: null,
+    idle: false,
+  }
+}
+
+const NON_READING_SELECTOR =
+  'input, textarea, select, [contenteditable="true"], .rt-clock, .story-next-chapter, .story-toolbar, .story-translation, .family-sheet, .word-sheet-mnemonic, .word-sheet-sentence-note'
+
+/** Whether an activity event comes from reading the story rather than from
+ *  controls, translation, word-family/mnemonic panels, or form inputs. */
+export function isReadingActivityTarget(target: EventTarget | null): boolean {
+  if (target && typeof (target as Element).closest === 'function') {
+    return !(target as Element).closest(NON_READING_SELECTOR)
+  }
+  return true
 }
 
 /** What tells us someone is there. Scroll is captured, because the story can
@@ -50,29 +156,60 @@ export function countsAsReading(o: {
 const ACTIVITY_EVENTS = ['scroll', 'wheel', 'pointerdown', 'touchstart', 'keydown'] as const
 
 /** The daily reading log: how long the reader spent, and how many story words
- *  they got through. Ticks only while `active` and the reader is actually
- *  there — see `countsAsReading`.
- *
- *  Words are credited from a high-water mark per story, so re-reading an old
- *  one never counts its words twice. */
-export function useReadingTimer(active: boolean, readingAloud = false): ReadingTimer {
+ *  they got through. Uses a Pending & Rollback model: time since the last
+ *  touch stays unconfirmed until another touch arrives before `IDLE_MS`, or is
+ *  capped at `IDLE_GRACE_MS` when timing out into `idle`. */
+export function useReadingTimer(
+  active: boolean,
+  opts: { readingAloud?: boolean; suspended?: boolean } = {},
+): ReadingTimer {
+  const readingAloud = !!opts.readingAloud
+  const suspended = !!opts.suspended
+
   const [baseSecs, setBaseSecs] = useState(0)
-  const [sessionSecs, setSessionSecs] = useState(0)
+  const [displaySecs, setDisplaySecs] = useState(0)
   // Words already banked in today's log row; the open story's unbanked gain
   // is added on top at render time.
   const [baseWords, setBaseWords] = useState(0)
+  const [paused, setPaused] = useState(false)
+  const [idle, setIdle] = useState(false)
 
   const dayRef = useRef(startOfToday())
   const baseRef = useRef(0)
   baseRef.current = baseSecs
-  const sessRef = useRef(0)
-  sessRef.current = sessionSecs
+  const clockRef = useRef<ClockState>(initialClockState())
 
   // `high` is the mark already banked for this story, `seen` the best reached
   // now; only the difference is ever credited.
   const highRef = useRef(0)
   const seenRef = useRef(0)
   const storyRef = useRef<number | null>(null)
+
+  const activeRef = useRef(active)
+  activeRef.current = active
+  const aloudRef = useRef(readingAloud)
+  aloudRef.current = readingAloud
+  const pausedRef = useRef(paused)
+  pausedRef.current = paused
+  const suspendedRef = useRef(suspended)
+  suspendedRef.current = suspended
+
+  const makeEnv = (now = Date.now(), overrides?: Partial<ClockEnv>): ClockEnv => ({
+    now,
+    active: activeRef.current,
+    hidden: typeof document !== 'undefined' ? document.hidden : false,
+    focused: typeof document !== 'undefined' ? document.hasFocus() : true,
+    readingAloud: aloudRef.current,
+    paused: pausedRef.current,
+    suspended: suspendedRef.current,
+    ...overrides,
+  })
+
+  const syncFromClock = (next: ClockState, now: number) => {
+    clockRef.current = next
+    setIdle(next.idle)
+    setDisplaySecs(Math.floor(displayMs(next, now) / 1000))
+  }
 
   useEffect(() => {
     db.reading.get(dayRef.current).then((r) => {
@@ -81,58 +218,29 @@ export function useReadingTimer(active: boolean, readingAloud = false): ReadingT
     })
   }, [])
 
-  const lastActivityRef = useRef(Date.now())
-  const aloudRef = useRef(readingAloud)
-  aloudRef.current = readingAloud
-  // The pause button. Lifted when another story is opened (see `adopt`), so
-  // a pause forgotten on one story can't quietly stop the clock for the next.
-  const [paused, setPaused] = useState(false)
-  const pausedRef = useRef(paused)
-  pausedRef.current = paused
-
-  useEffect(() => {
-    if (!active) return
-    // Opening a story is itself a tap.
-    lastActivityRef.current = Date.now()
-    const touch = () => {
-      lastActivityRef.current = Date.now()
+  const persistConfirmedSeconds = () => {
+    const confirmedSecs = Math.floor(clockRef.current.confirmedMs / 1000)
+    if (confirmedSecs > 0) {
+      void bumpReading(dayRef.current, { seconds: baseRef.current + confirmedSecs })
     }
-    for (const e of ACTIVITY_EVENTS) window.addEventListener(e, touch, { capture: true, passive: true })
-    const id = setInterval(() => {
-      const reading = countsAsReading({
-        hidden: document.hidden,
-        focused: document.hasFocus(),
-        sinceActivityMs: Date.now() - lastActivityRef.current,
-        readingAloud: aloudRef.current,
-        paused: pausedRef.current,
-      })
-      if (reading) setSessionSecs((s) => s + 1)
-    }, 1000)
-    return () => {
-      clearInterval(id)
-      for (const e of ACTIVITY_EVENTS) window.removeEventListener(e, touch, { capture: true })
-    }
-  }, [active])
+  }
 
   // The app can live across midnight for days — a PWA is rarely relaunched —
-  // and the day this timer writes to was fixed once at mount. Every session
-  // after the first midnight then piled its seconds and words onto that stale
-  // day: whole weeks of reading recorded as a handful of giant days, and the
-  // days actually read on left empty. Checked before every write instead:
-  // settle what has been counted onto the day it belongs to, then restart the
-  // counters for the new day.
+  // so check the calendar day before persisting anything.
   const rollDay = () => {
     const today = startOfToday()
     if (today === dayRef.current) return
-    if (sessRef.current > 0) {
-      bumpReading(dayRef.current, { seconds: baseRef.current + sessRef.current })
+    const now = Date.now()
+    const settled = clockTick(clockRef.current, makeEnv(now, { active: false }))
+    const confirmedSecs = Math.floor(settled.confirmedMs / 1000)
+    if (confirmedSecs > 0) {
+      void bumpReading(dayRef.current, { seconds: baseRef.current + confirmedSecs })
     }
     dayRef.current = today
     baseRef.current = 0
-    sessRef.current = 0
+    syncFromClock(initialClockState(), now)
     setBaseSecs(0)
     setBaseWords(0)
-    setSessionSecs(0)
     void db.reading.get(today).then((r) => {
       setBaseSecs(r?.seconds ?? 0)
       setBaseWords(r?.words ?? 0)
@@ -146,31 +254,84 @@ export function useReadingTimer(active: boolean, readingAloud = false): ReadingT
     const gained = seenRef.current - highRef.current
     // The 5s floor keeps a story opened and immediately closed — which reads as
     // 100% progress when it fits on one screen — from counting.
-    if (id == null || gained <= 0 || sessRef.current < 5) return
+    if (id == null || gained <= 0 || Math.floor(displayMs(clockRef.current, Date.now()) / 1000) < 5)
+      return
     const mark = seenRef.current
     highRef.current = mark
-    db.stories.update(id, { wordsRead: mark })
-    bumpReading(dayRef.current, { addWords: gained })
+    void db.stories.update(id, { wordsRead: mark })
+    void bumpReading(dayRef.current, { addWords: gained })
     setBaseWords((w) => w + gained)
   }
 
+  // Settle clock immediately whenever active / paused / suspended / readingAloud changes.
+  useEffect(() => {
+    const now = Date.now()
+    const prev = clockRef.current
+    const next = clockTick(prev, makeEnv(now))
+    syncFromClock(next, now)
+    if (!prev.idle && next.idle) persistConfirmedSeconds()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, readingAloud, paused, suspended])
+
+  useEffect(() => {
+    if (!active) return
+    const tickNow = () => {
+      const now = Date.now()
+      const prev = clockRef.current
+      const next = clockTick(prev, makeEnv(now))
+      syncFromClock(next, now)
+      if (!prev.idle && next.idle) persistConfirmedSeconds()
+    }
+    const onTouch = (e: Event) => {
+      if (!isReadingActivityTarget(e.target)) return
+      const now = Date.now()
+      const next = clockActivity(clockRef.current, makeEnv(now))
+      syncFromClock(next, now)
+    }
+
+    for (const e of ACTIVITY_EVENTS)
+      window.addEventListener(e, onTouch, { capture: true, passive: true })
+    document.addEventListener('visibilitychange', tickNow)
+    window.addEventListener('blur', tickNow)
+    window.addEventListener('focus', tickNow)
+    const id = setInterval(tickNow, 1000)
+
+    return () => {
+      clearInterval(id)
+      for (const e of ACTIVITY_EVENTS) window.removeEventListener(e, onTouch, { capture: true })
+      document.removeEventListener('visibilitychange', tickNow)
+      window.removeEventListener('blur', tickNow)
+      window.removeEventListener('focus', tickNow)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active])
+
   useFlushLoop(() => {
     flush()
-    if (sessRef.current > 0) {
-      bumpReading(dayRef.current, { seconds: baseRef.current + sessRef.current })
-    }
+    persistConfirmedSeconds()
   })
 
   const adopt = (story: { id: number; wordsRead?: number } | null) => {
+    const now = Date.now()
+    const settled = clockTick(clockRef.current, makeEnv(now, { active: false }))
+    syncFromClock(settled, now)
     flush()
-    if ((story?.id ?? null) !== storyRef.current) setPaused(false)
+    persistConfirmedSeconds()
+    if ((story?.id ?? null) !== storyRef.current) {
+      pausedRef.current = false
+      setPaused(false)
+      if (clockRef.current.idle) {
+        const woken = { ...clockRef.current, idle: false }
+        syncFromClock(woken, now)
+      }
+    }
     storyRef.current = story?.id ?? null
     highRef.current = story?.wordsRead ?? 0
     seenRef.current = story?.wordsRead ?? 0
   }
 
   return {
-    todaySecs: baseSecs + sessionSecs,
+    todaySecs: baseSecs + displaySecs,
     // Read during render on purpose: the one-second tick re-renders while
     // reading, which is when the open story's progress moves.
     todayWords: baseWords + Math.max(0, seenRef.current - highRef.current),
@@ -178,11 +339,21 @@ export function useReadingTimer(active: boolean, readingAloud = false): ReadingT
     flush,
     adopt,
     paused,
+    idle,
+    suspended,
     togglePause: () => {
-      // Resuming is itself activity: without this, a pause longer than the
-      // idle limit would resume into a clock that still reads as idle.
-      lastActivityRef.current = Date.now()
-      setPaused((p) => !p)
+      const now = Date.now()
+      if (clockRef.current.idle && !pausedRef.current) {
+        const next = clockActivity(clockRef.current, makeEnv(now, { paused: false }))
+        syncFromClock(next, now)
+        return
+      }
+      const nextPaused = !pausedRef.current
+      pausedRef.current = nextPaused
+      setPaused(nextPaused)
+      const next = clockTick(clockRef.current, makeEnv(now, { paused: nextPaused }))
+      syncFromClock(next, now)
+      if (nextPaused) persistConfirmedSeconds()
     },
   }
 }

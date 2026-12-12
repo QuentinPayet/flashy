@@ -27,12 +27,102 @@ import type {
   NovelCharacter,
   NovelLedger,
   NovelSetup,
+  NovelVibe,
   ScenePlan,
   StoryBible,
   StoryRegister,
 } from './db'
 import { langCodeFor } from './speech'
 import { countWords } from './text'
+
+export const NOVEL_VIBES: readonly {
+  id: NovelVibe
+  label: string
+  hint: string
+  guidance: string
+}[] = [
+  {
+    id: 'auto',
+    label: 'Auto',
+    hint: 'Let the topic decide the genre and mood',
+    guidance: '',
+  },
+  {
+    id: 'slice_of_life',
+    label: 'Slice of life',
+    hint: 'Grounded everyday life, warm detail, subtle friction',
+    guidance:
+      'VIBE — Slice of life: focus on daily rhythms, domestic warmth, ordinary stakes, and quiet personal growth.',
+  },
+  {
+    id: 'mystery',
+    label: 'Mystery',
+    hint: 'A concrete puzzle, fair clues, red herrings, and deduction',
+    guidance:
+      'VIBE — Mystery: build around a concrete puzzle or disappearance; plant fair clues and believable red herrings that pay off logically.',
+  },
+  {
+    id: 'romance',
+    label: 'Slow-burn romance',
+    hint: 'Unspoken attraction, misread signals, earned closeness',
+    guidance:
+      'VIBE — Slow-burn romance: center on emotional tension between two people, misread intentions, guarded pride, and earned vulnerability.',
+  },
+  {
+    id: 'workplace',
+    label: 'Workplace',
+    hint: 'Office politics, ambition, competing loyalties',
+    guidance:
+      'VIBE — Workplace & ambition: drive conflict through professional stakes, hierarchy, credit, mentorship, and career crossroads.',
+  },
+  {
+    id: 'comedy',
+    label: 'Comedy',
+    hint: 'Escalating social awkwardness, dry wit, stubborn pride',
+    guidance:
+      'VIBE — Comedy & chaos: build humor from stubborn personalities, escalating social misunderstandings, and deadpan timing — never silly slapstick.',
+  },
+  {
+    id: 'thriller',
+    label: 'Tension',
+    hint: 'High-stakes secrets, ticking clocks, shifting trust',
+    guidance:
+      'VIBE — Psychological tension: build suspense through secrets, competing motives, and tightening pressure — keep every character smart and grounded, never cartoon villains.',
+  },
+  {
+    id: 'historical',
+    label: 'Historical',
+    hint: 'Ordinary lives inside a real Indonesian era and place',
+    guidance:
+      'VIBE — Historical: anchor the story in a specific historical era and place (well-established context), focusing on ordinary people navigating real social change.',
+  },
+  {
+    id: 'erotica',
+    label: 'Erotica',
+    hint: 'Sensual, adult desire, intimacy, and charged chemistry',
+    guidance:
+      'VIBE — Erotica: foreground adult consensual desire, physical intimacy, and erotic tension between characters; write candid, sensual, emotionally grounded scenes rather than fading to black.',
+  },
+  {
+    id: 'violent',
+    label: 'Violent',
+    hint: 'Visceral conflict, brutality, physical danger, and survival',
+    guidance:
+      'VIBE — Violent: embrace visceral physical stakes, real danger, bloodshed, and harsh consequences (e.g., crime, gang territory, fighting, survival) without sanitizing conflict or softening blows.',
+  },
+  {
+    id: 'supernatural',
+    label: 'Supernatural',
+    hint: 'Spirits, folklore curses, haunted places, and uncanny dread',
+    guidance:
+      'VIBE — Supernatural: weave uncanny phenomena, local folklore, spirits, or inexplicable occurrences directly into the real-world setting so characters must confront forces beyond rational explanation.',
+  },
+]
+
+export function vibeGuidance(vibe: NovelVibe | undefined): string {
+  if (!vibe || vibe === 'auto') return ''
+  return NOVEL_VIBES.find((v) => v.id === vibe)?.guidance ?? ''
+}
 
 export const NOVEL_CHAPTER_ROLES: readonly NovelChapterRole[] = [
   'grounding',
@@ -222,6 +312,7 @@ function normalizeBlueprint(
   raw: RawBlueprint,
   totalChapters: number,
   register: StoryRegister,
+  vibe?: NovelVibe,
 ): NovelBlueprint {
   const cast: NovelCharacter[] = (raw.cast ?? []).map((c) => ({
     name: (c.name ?? '').trim(),
@@ -290,6 +381,7 @@ function normalizeBlueprint(
     centralQuestion: (raw.centralQuestion ?? '').trim(),
     endingDestination: (raw.endingDestination ?? '').trim(),
     totalChapters,
+    ...(vibe && vibe !== 'auto' ? { vibe } : {}),
     pov,
     ...(narratorName ? { narratorName } : {}),
     cast,
@@ -303,19 +395,33 @@ function architectRules(opts: {
   totalChapters: number
   lengthWords: number
   register: StoryRegister
+  vibe?: NovelVibe
 }): string[] {
-  const { language, totalChapters, lengthWords, register } = opts
+  const { language, totalChapters, lengthWords, register, vibe } = opts
   const isId = langCodeFor(language) === 'id'
   const isMulti = totalChapters >= 5
   const quietMin = Math.max(1, Math.ceil(totalChapters * 0.25))
+  const vibeLine = vibeGuidance(vibe)
 
   return [
     `STRUCTURE — Design a complete, finite story of EXACTLY ${totalChapters} ${totalChapters === 1 ? 'chapter' : 'chapters'} (~${lengthWords} words each), with a clear beginning, middle, and earned definitive ending.`,
+    vibeLine,
     isMulti
       ? `ANTI-FORMULA PACING — Do NOT make every chapter an artificial twist, crisis, or cliffhanger. Real novels breathe: include AT LEAST ${quietMin} quiet or reflective chapters (using roles "quiet_character", "slow_burn", or "aftermath") where NO new external crisis erupts and the chapter stays with consequences, daily life, subtext, or a relationship shift. Vary "endingFeel" naturally (a quiet domestic image, an unresolved conversation, a private realization, an earned turn) instead of repeating cliffhangers. Never resolve a major tension in the very next chapter after introducing it.`
       : `FOCUSED ARC — For a single-chapter story, keep the cast tight (2–3 people) and build around one clear human turn that lands cleanly at the end.`,
-    `SCALE CEILING — Set an explicit "tone" and scale guardrail matching the prompt. Unless the reader explicitly asked for crime, thriller, or danger, keep the stakes grounded in ordinary human life (money pressure, family expectations, pride, unspoken feelings, hard choices) — never escalate into sudden crimes, secret inheritances, blackmail, or soap-opera melodrama.`,
+    isMulti
+      ? `DRAMATIC IRONY — Build 1 or 2 slow-burning knowledge asymmetries across the cast (something one character hides, misinterprets, or falsely assumes while the reader sees the gap) so ordinary scenes crackle with unspoken tension without needing contrived disasters.`
+      : '',
+    vibe === 'violent' ||
+    vibe === 'thriller' ||
+    vibe === 'supernatural' ||
+    vibe === 'erotica'
+      ? `SCALE CEILING — Set an explicit "tone" and scale guardrail matching the chosen "${vibe}" vibe. Honor its full intensity, stakes, and genre conventions instead of softening them into polite domestic drama.`
+      : `SCALE CEILING — Set an explicit "tone" and scale guardrail matching the prompt. Unless the reader explicitly asked for crime, thriller, or danger, keep the stakes grounded in ordinary human life (money pressure, family expectations, pride, unspoken feelings, hard choices) — never escalate into sudden crimes, secret inheritances, blackmail, or soap-opera melodrama.`,
     `CHARACTER PSYCHOLOGY — ${isMulti ? '3 to 5 core characters' : '2 to 3 characters'} with names natural for ${language} speakers. Give each character a concrete external "want", an internal "flawOrFear" that causes realistic misjudgements, a multi-chapter "arc", and pre-story "backstory" so interactions have subtext from Chapter 1. Characters must always act on what they know and feel — never foolishly for plot convenience.`,
+    isId
+      ? `INDONESIAN CULTURAL TEXTURE — Ground the story in a real, specific Indonesian city or region (e.g., Jakarta, Yogyakarta, Surabaya, Bandung, Bali, Makassar) with lived social texture (sungkan, basa-basi, warung/warkop/kos/commuter/family dynamics) rather than a generic placeless setting.`
+      : '',
     isId
       ? `INDONESIAN VOICE PROFILES — Because dialogue is in Indonesian (book register: ${register}), give EVERY character a genuinely distinct "voice" profile specifying their pronouns (aku/kamu, saya/Anda, gue/lo if young Jakarta friends), address terms (Pak, Bu, Mas, Mbak, Kak, Dek), and speech habits (e.g., polite and indirect vs. blunt, teasing, or clipped with kok/sih/lho) consistent with the "${register}" register.`
       : `VOICE PROFILES — Give EVERY character a distinct "voice" profile (formality, warmth, pacing, characteristic verbal habits) consistent with the "${register}" register.`,
@@ -326,7 +432,7 @@ function architectRules(opts: {
       ? `PLANNED SETUPS (Chekhov's guns) — Design 2 to 4 concrete setups ("detail", "plantChapter" < "payoffChapter", both within 1..${totalChapters}) — an object, habit, promise, or overlooked fact that feels ordinary when planted and gains weight when paid off later.`
       : `SETUPS — Include 0 or 1 subtle concrete detail ("plantChapter": 1, "payoffChapter": 1) that echoes at the end.`,
     `SPOILER-FREE PUBLIC FIELDS — "bookTitle", "blurb" (2–3 sentences), and every character's "publicBio" (1 sentence) are shown to the reader BEFORE Chapter 1. Keep them strictly free of twists, hidden motives, or ending spoilers.`,
-  ]
+  ].filter(Boolean)
 }
 
 /** Build the Stage 1a Architect prompt without sending it. */
@@ -336,10 +442,11 @@ export function buildArchitectPrompt(opts: {
   totalChapters: number
   lengthWords: number
   register: StoryRegister
+  vibe?: NovelVibe
   avoidThemes?: string[]
   avoidNames?: string[]
 }): string {
-  const { deck, topic, totalChapters, lengthWords, register, avoidThemes = [], avoidNames = [] } = opts
+  const { deck, topic, totalChapters, lengthWords, register, vibe, avoidThemes = [], avoidNames = [] } = opts
   return [
     `You are a novelist architecting a ${totalChapters === 1 ? 'short story' : `${totalChapters}-chapter novel`} to be written in ${deck.language} for an adult reader.`,
     `Do all planning in English (except character names and target-language voice hints), with zero vocabulary restrictions — worry only about dramatic logic, psychology, pacing, and truth.`,
@@ -348,7 +455,7 @@ export function buildArchitectPrompt(opts: {
       : `No topic was given — invent an original, grounded, emotionally resonant human story set naturally among ${deck.language} speakers.`,
     avoidThemes.length > 0 ? `Recent stories covered: ${avoidThemes.join('; ')}. Choose a distinctly different premise.` : '',
     avoidNames.length > 0 ? `Avoid reusing these character names: ${avoidNames.join(', ')}.` : '',
-    ...architectRules({ language: deck.language, totalChapters, lengthWords, register }),
+    ...architectRules({ language: deck.language, totalChapters, lengthWords, register, vibe }),
     `Number "chapters" sequentially from 1 to ${totalChapters}, with exactly ${totalChapters} entries.`,
   ]
     .filter(Boolean)
@@ -362,11 +469,12 @@ export async function architectNovel(opts: {
   totalChapters: number
   lengthWords: number
   register: StoryRegister
+  vibe?: NovelVibe
   avoidThemes?: string[]
   avoidNames?: string[]
   onMeta?: (m: CallMeta) => void
 }): Promise<NovelBlueprint> {
-  const { totalChapters, register, onMeta } = opts
+  const { totalChapters, register, vibe, onMeta } = opts
   const prompt = buildArchitectPrompt(opts)
 
   const raw = await callGeminiJson<RawBlueprint>(prompt, BLUEPRINT_SCHEMA, {
@@ -375,7 +483,7 @@ export async function architectNovel(opts: {
     label: 'architect',
     onMeta,
   })
-  return normalizeBlueprint(raw, totalChapters, register)
+  return normalizeBlueprint(raw, totalChapters, register, vibe)
 }
 
 /** Stage 1b: Revise an existing pre-Chapter-1 blueprint based on the reader's feedback. */
@@ -388,6 +496,7 @@ export async function reviseNovelBlueprint(opts: {
   onMeta?: (m: CallMeta) => void
 }): Promise<NovelBlueprint> {
   const { deck, blueprint, feedback, register, lengthWords, onMeta } = opts
+  const vibe = blueprint.vibe
   const prompt = [
     `You are revising a ${blueprint.totalChapters}-chapter story blueprint (to be written in ${deck.language}) before Chapter 1 is drafted.`,
     `Current blueprint:\n${JSON.stringify(blueprint, null, 2)}`,
@@ -398,6 +507,7 @@ export async function reviseNovelBlueprint(opts: {
       totalChapters: blueprint.totalChapters,
       lengthWords,
       register,
+      vibe,
     }),
     `Keep "chapters" at exactly ${blueprint.totalChapters} items numbered 1..${blueprint.totalChapters}. Keep "blurb" and every "publicBio" strictly spoiler-free.`,
   ].join('\n')
@@ -408,7 +518,7 @@ export async function reviseNovelBlueprint(opts: {
     label: 'revise-architect',
     onMeta,
   })
-  return normalizeBlueprint(raw, blueprint.totalChapters, register)
+  return normalizeBlueprint(raw, blueprint.totalChapters, register, vibe)
 }
 
 const DIRECTOR_SCHEMA = {
@@ -561,6 +671,7 @@ export function buildDirectorPrompt(opts: {
     `DIRECTOR RULES:`,
     `• SCENE BUDGET: Plan ${sceneBudgetFor(lengthWords)}. Fewer, fuller scenes beat rushed summaries.`,
     `• EPISTEMIC LOGIC GATE: For EVERY scene, populate "characterPositions" for every character present: their concrete "sceneGoal" and their "epistemicLimit" (what they do NOT know or falsely assume entering the scene, and therefore CANNOT act on). Characters must never act on narrator knowledge or act foolishly just to trigger plot.`,
+    `• SUBTEXT & MICRO-HOOKS: Actively use the ledger's knows / believesOrAssumes / hiding gaps so dialogue has subtext — what someone avoids answering, almost says, or misreads. Even in quiet chapters, end or turn on a natural human pull forward (an unspoken question, a small contradiction, or shifting trust) rather than a flat summary.`,
     `• PROP & DETAIL CONTINUITY: Stay strictly faithful to physical objects, documents, and details established in the Chronicle and previous chapter — never refer to something as handed over or agreed upon unless it actually happened.`,
     `• PACING FIDELITY: Honor this chapter's planned role "${planned.role}" and ending feel "${planned.endingFeel}".${isQuiet ? ' THIS IS A QUIET/BREATHING CHAPTER — DO NOT invent a new external crisis, accident, or artificial cliffhanger. Stay with aftermath, subtext, daily rhythms, or a grounded shift between people.' : ''}${isFinal ? ` THIS IS THE FINAL CHAPTER — resolve "${blueprint.centralQuestion}" and land "${blueprint.endingDestination}" cleanly.` : ''}`,
     blueprint.pov === 'first'
@@ -696,6 +807,9 @@ export function buildNovelProsePrompt(opts: {
         : '',
       `- Show emotion through what people do, hesitate over, or leave unsaid, never by naming feelings outright.`,
       `- Strictly obey every character's epistemic limit above: nobody acts on information they do not yet have.`,
+      langCodeFor(deck.language) === 'id'
+        ? `- Where a scene naturally involves texting or a note, short authentic Indonesian chat/WhatsApp messages inside quotes or brief lines are welcome (without turning the chapter into a chat log). Let regional politeness, indirectness (sungkan/basa-basi), and everyday Indonesian texture color the scenes naturally.`
+        : '',
       `- Keep the closing line natural and idiomatic in ${deck.language} — never a stiff word-for-word translation of an English summary.`,
       `- Separate paragraphs with a blank line.`,
     ]

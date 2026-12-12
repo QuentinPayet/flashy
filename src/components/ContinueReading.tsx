@@ -29,8 +29,9 @@ export function ContinueReading({ deckId, onOpen }: Props) {
     const deck = await db.decks.get(story.deckId)
     if (!deck) return null
     const total = Math.max(1, countWords(story.story, langCodeFor(deck.language)))
+    const pos = story.bookmark ?? story.autoPosition
     const pct =
-      story.bookmark != null ? Math.min(100, Math.round(((story.bookmark + 1) / total) * 100)) : null
+      pos != null ? Math.min(100, Math.round(((pos + 1) / total) * 100)) : null
     return { story, deck, pct }
   }, [deckId])
 

@@ -13,6 +13,7 @@ import {
   statusPatch,
   type Card,
   type NovelBlueprint,
+  type NovelVibe,
   type SavedStory,
   type StoryKind,
   type StoryRegister,
@@ -34,6 +35,7 @@ import {
 import {
   defineWord,
   defineWords,
+  explainSentence,
   generateMnemonic,
   generateFamily,
   writeLearnDraft,
@@ -53,6 +55,7 @@ import {
   type VocabLevel,
 } from '../ai'
 import {
+  NOVEL_VIBES,
   architectNovel,
   buildArchitectPrompt,
   buildDirectorPrompt,
@@ -166,6 +169,8 @@ interface Definition {
   roman?: string
   /** The word is a character's personal name. */
   isName?: boolean
+  /** The sentence in which the word was tapped (for instant sentence translation/nuance). */
+  sentence?: string
 }
 
 /** A plan line's title — the part before its colon (see `planCourse`). */
@@ -260,18 +265,37 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
   const [pitchFeedback, setPitchFeedback] = useState('')
   // Inline editorial nudge at the end of a novel chapter.
   const [nudge, setNudge] = useState('')
+  const [inInput, setInInput] = useState(false)
+  // Per-sentence translation + nuance state inside the word pop-up.
+  const [sentenceNoteOpen, setSentenceNoteOpen] = useState(false)
+  const [sentenceNoteBusy, setSentenceNoteBusy] = useState(false)
+  const [sentenceNoteError, setSentenceNoteError] = useState('')
+  useEffect(() => {
+    setSentenceNoteOpen(false)
+    setSentenceNoteBusy(false)
+    setSentenceNoteError('')
+  }, [selected?.word, selected?.sentence])
+  // Background next-chapter pre-generation state (separate from foreground `loading`).
+  const preparingRef = useRef(new Set<number>())
+  const [prep, setPrep] = useState<{
+    rootId: number
+    chapterNumber: number
+    label: string
+    error?: string
+  } | null>(null)
+  // Auto-saved scroll position guards.
+  const autoScrollGuardRef = useRef(0)
+  const lastAutoPosRef = useRef<number | undefined>(undefined)
   // The prompt preview: what the writer/architect/director would be told.
   const [preview, setPreview] = useState<{
     data: PromptPreviewData
     reroll?: () => void
   } | null>(null)
 
-  // Daily reading log — ticks only while a story is open.
-  const timer = useReadingTimer(!!story, reading)
-
   const settings = useSettings()
   const length = settings.storyLength ?? 2000
   const chapters = settings.storyChapters ?? 5
+  const vibe: NovelVibe = settings.storyVibe ?? 'auto'
   // Remembered across stories; read live by the play loop, so a change takes
   // effect from the next sentence.
   const rate = settings.storyRate ?? 0.9
@@ -446,6 +470,25 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
   const [familyBusy, setFamilyBusy] = useState<string | null>(null)
   const [familyError, setFamilyError] = useState('')
   useEffect(() => setFamilyRoot(null), [selected?.word])
+
+  // Daily reading log — ticks only while reading target-language prose;
+  // automatically suspends on translation, word family, mnemonic, generation, or note input.
+  const viewingMnemonic = !!(
+    selected &&
+    (mnemonicBusy !== null || mnemonicFor.has(defKey(selected.word)))
+  )
+  const readingSuspended =
+    showTranslation ||
+    familyRoot !== null ||
+    viewingMnemonic ||
+    sentenceNoteOpen ||
+    sentenceNoteBusy ||
+    loading ||
+    inInput
+  const timer = useReadingTimer(!!story, {
+    readingAloud: reading,
+    suspended: readingSuspended,
+  })
 
   /** A root's family from the common-words list: its entry's meaning and
    *  the counted forms built on it, or null when the list doesn't hold the
@@ -666,6 +709,8 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
   // Read by the scroll handler, which is bound once per story.
   const wordCountRef = useRef(0)
   wordCountRef.current = layout.wordCount
+  const layoutRef = useRef(layout)
+  layoutRef.current = layout
 
   const canRead = speechSupported && !!story
 
@@ -691,12 +736,19 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
     setReading(false)
     setMarking(false)
     const b = story?.bookmark
-    setActiveSentence(b != null ? (layout.wordToSentence[b] ?? null) : null)
-    if (b != null) {
-      // Scroll the marked word into view once it has rendered.
-      requestAnimationFrame(() =>
-        bookmarkWordRef.current?.scrollIntoView({ block: 'center', behavior: 'auto' }),
-      )
+    const resumeWord = b ?? story?.autoPosition
+    lastAutoPosRef.current = story?.autoPosition
+    setActiveSentence(resumeWord != null ? (layout.wordToSentence[resumeWord] ?? null) : null)
+    if (resumeWord != null) {
+      autoScrollGuardRef.current = Date.now() + 700
+      requestAnimationFrame(() => {
+        if (b != null) {
+          bookmarkWordRef.current?.scrollIntoView({ block: 'center', behavior: 'auto' })
+        } else {
+          const si = layout.wordToSentence[resumeWord]
+          if (si != null) sentenceRefs.current[si]?.scrollIntoView({ block: 'start', behavior: 'auto' })
+        }
+      })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [story?.id])
@@ -712,6 +764,24 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
   useEffect(() => {
     if (storyId == null) return
     let frame = 0
+    let saveTimer = 0
+    const scheduleAutoPosition = () => {
+      if (Date.now() <= autoScrollGuardRef.current) return
+      if (saveTimer) clearTimeout(saveTimer)
+      saveTimer = window.setTimeout(() => {
+        if (Date.now() <= autoScrollGuardRef.current) return
+        const si = sentenceRefs.current.findIndex((sEl) => {
+          if (!sEl) return false
+          return sEl.getBoundingClientRect().bottom > 84
+        })
+        if (si < 0) return
+        const firstWord = layoutRef.current.rows[si]?.find((t) => t.wordIdx >= 0)?.wordIdx
+        if (firstWord != null && firstWord > 0 && firstWord !== lastAutoPosRef.current) {
+          lastAutoPosRef.current = firstWord
+          void db.stories.update(storyId, { autoPosition: firstWord })
+        }
+      }, 1500)
+    }
     const measure = () => {
       frame = 0
       const el = storyBodyRef.current
@@ -722,6 +792,7 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
       const frac = Math.min(1, Math.max(0, seen / rect.height))
       setProgress(frac)
       wordsSeenRef.current = Math.max(wordsSeenRef.current, Math.round(frac * wordCountRef.current))
+      scheduleAutoPosition()
     }
     const onScroll = () => {
       if (frame === 0) frame = requestAnimationFrame(measure)
@@ -731,6 +802,7 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
     window.addEventListener('resize', onScroll)
     return () => {
       if (frame) cancelAnimationFrame(frame)
+      if (saveTimer) clearTimeout(saveTimer)
       window.removeEventListener('scroll', onScroll)
       window.removeEventListener('resize', onScroll)
     }
@@ -964,14 +1036,17 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
         totalChapters: chapters,
         lengthWords: length,
         register: reg,
+        vibe,
         avoidThemes,
         avoidNames,
       })
+      const vibeLabel = NOVEL_VIBES.find((v) => v.id === vibe)?.label
       setPreview({
         data: {
           title: chapters === 1 ? 'Story Architect prompt' : 'Novel Architect prompt',
           facts: [
             ['Format', chapters === 1 ? 'Short story (1 chapter)' : `Novel · ${chapters} chapters`],
+            ...(vibe !== 'auto' && vibeLabel ? ([['Vibe', vibeLabel]] as [string, string][]) : []),
             ['Speech', registerLabel(reg)],
             ['Difficulty', `${band.label} · ${band.cefr} · ~${band.commonWords} commonest words`],
             ['Chapter length', `about ${length.toLocaleString()} words`],
@@ -1036,6 +1111,7 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
             totalChapters: chapters,
             lengthWords: length,
             register: reg,
+            vibe,
             avoidThemes,
             avoidNames,
             onMeta,
@@ -1080,6 +1156,62 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
       handleGenerationError(e)
     } finally {
       setLoading(false)
+    }
+  }
+
+  /** Pre-generate the next novel chapter silently in the background while
+   *  the reader finishes the current one (never interrupts reading or timer). */
+  async function prepareNextChapter(root: SavedStory, latest: SavedStory, chapterNumber: number) {
+    if (!root.novel || preparingRef.current.has(root.id)) return
+    preparingRef.current.add(root.id)
+    setPrep({ rootId: root.id, chapterNumber, label: 'Planning' })
+    try {
+      const reg = root.register ?? 'standard'
+      const { recurWords } = wordPools(reg)
+      const createdAt = Date.now()
+      const res = await generateNovelChapter({
+        deck: deck!,
+        blueprint: root.novel,
+        chapterNumber,
+        lengthWords: length,
+        vocabLevel,
+        register: reg,
+        previousChapter: { title: latest.title, story: latest.story },
+        previousLedger: latest.ledger,
+        focusWords,
+        recurWords,
+        onProgress: (stepsList) => {
+          const cur = stepsList.find((s) => s.ms == null)?.label
+          if (cur) setPrep((p) => (p && p.rootId === root.id ? { ...p, label: cur } : p))
+        },
+      })
+      if (res.updatedBlueprint !== root.novel) {
+        await db.stories.update(root.id, { novel: res.updatedBlueprint })
+      }
+      const record: Omit<SavedStory, 'id'> = {
+        deckId,
+        translation: '',
+        glossary: [],
+        summary: '',
+        focusWords: focusWords.length > 0 ? focusWords : undefined,
+        register: isCasual(reg) ? reg : undefined,
+        parentId: root.id,
+        createdAt,
+        title: res.title,
+        story: res.story,
+        characterNames: res.characterNames,
+        bible: res.bible,
+        ledger: res.ledger,
+        scenePlan: res.scenePlan,
+      }
+      const id = await db.stories.add(record)
+      setPrep((p) => (p && p.rootId === root.id ? null : p))
+      void annotate({ ...record, id })
+    } catch (e) {
+      const msg = (e instanceof Error && e.message) || 'Could not prepare next chapter.'
+      setPrep({ rootId: root.id, chapterNumber, label: '', error: msg })
+    } finally {
+      preparingRef.current.delete(root.id)
     }
   }
 
@@ -1290,6 +1422,7 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
     setShowTranslation(false)
     setSelected(null)
     setNudge('')
+    setInInput(false)
     // Land on the saved reading marker so "resume where I left off" is one tap.
     setActiveSentence(s.bookmark ?? null)
     setBaselineKeys(new Set((cards ?? []).map((c) => defKey(c.word))))
@@ -1404,9 +1537,10 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
     await speakIn(text, langCode, { rate })
   }
 
-  // Sentence that holds the marker word (for read-aloud resume alignment).
+  // Sentence that holds the marker (or auto-saved scroll position) for read-aloud resume.
+  const resumeWordIdx = story?.bookmark ?? story?.autoPosition
   const bookmarkSentence =
-    story?.bookmark != null ? (layout.wordToSentence[story.bookmark] ?? 0) : null
+    resumeWordIdx != null ? (layout.wordToSentence[resumeWordIdx] ?? 0) : null
 
   function toggleReading() {
     if (reading) pauseReading()
@@ -1465,11 +1599,14 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
     // brings its highlight back to full colour (see `fadeLevel`).
     void recordWordTap(deckId, key)
 
+    const si = layout.wordToSentence[wordIdx]
+    const sentence = si != null ? sentences[si]?.trim() : undefined
+
     const def = defs.get(key)
     if (def) {
       // Exact glossary/deck entry — its own meaning is authoritative. Trust the
       // bank (surface or root) over the model's isNew flag for the "new" pill.
-      setSelected({ ...def, isNew: !deckKey })
+      setSelected({ ...def, isNew: !deckKey, sentence })
       return
     }
     if (rootCard) {
@@ -1483,12 +1620,41 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
         rootInDeck: true,
         roman: rootCard.roman,
         emoji: rootCard.emoji,
+        sentence,
       })
       return
     }
-    setSelected({ word: display, meaning: '', isNew: true, loading: true })
-    const si = layout.wordToSentence[wordIdx]
-    void lookupMissing(display, key, si != null ? sentences[si] : undefined)
+    setSelected({ word: display, meaning: '', isNew: true, loading: true, sentence })
+    void lookupMissing(display, key, sentence)
+  }
+
+  async function toggleSentenceNote(targetSentence: string) {
+    const key = targetSentence.trim()
+    if (!key || !story || !deck) return
+    if (story.sentenceNotes?.[key]) {
+      setSentenceNoteOpen((o) => !o)
+      return
+    }
+    setSentenceNoteBusy(true)
+    setSentenceNoteError('')
+    try {
+      const si = sentences.findIndex((s) => s.trim() === key)
+      const context =
+        si >= 0
+          ? sentences.slice(Math.max(0, si - 1), si + 2).map((s) => s.trim()).join(' ')
+          : undefined
+      const note = await explainSentence({ deck, sentence: key, context })
+      const sid = story.id
+      const rec = await db.stories.get(sid)
+      const nextNotes = { ...(rec?.sentenceNotes ?? story.sentenceNotes ?? {}), [key]: note }
+      await db.stories.update(sid, { sentenceNotes: nextNotes })
+      setStory((cur) => (cur && cur.id === sid ? { ...cur, sentenceNotes: nextNotes } : cur))
+      setSentenceNoteOpen(true)
+    } catch (e) {
+      setSentenceNoteError(e instanceof Error ? e.message : 'Could not translate sentence.')
+    } finally {
+      setSentenceNoteBusy(false)
+    }
   }
 
   // Bump a card's story lookup counter (the deck "struggle" sort metric).
@@ -1527,7 +1693,9 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
         }
       }
       setSelected((sel) =>
-        sel?.loading && defKey(sel.word) === key ? { ...entry, isNew: true } : sel,
+        sel?.loading && defKey(sel.word) === key
+          ? { ...entry, isNew: true, sentence: sel.sentence }
+          : sel,
       )
     } catch {
       setSelected((sel) =>
@@ -1798,6 +1966,10 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
   // the mnemonic shows whatever the count.
   const LEECH_TAPS = 5
   const selectedKey = selected ? defKey(selected.word) : ''
+  const selectedSentenceKey = selected?.sentence?.trim() ?? ''
+  const selectedSentenceNote = selectedSentenceKey
+    ? story?.sentenceNotes?.[selectedSentenceKey]
+    : undefined
   const selectedMnemonic = selected ? mnemonicFor.get(selectedKey) : undefined
   const selectedIsLeech =
     !!selected && !selected.isName && (tapCount.get(selectedKey) ?? 0) >= LEECH_TAPS
@@ -1873,6 +2045,9 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
   const nextInPlan = contRoot?.outline?.[contThread.length]
   // The open part's plan, read off its thread's root.
   const plan = story?.kind === 'learn' ? chain[0]?.outline : undefined
+  const canPrepareNext = isNovel && !nextPart && chainIdx + 1 < rootNovel!.totalChapters
+  const prepForThis = prep && chain[0]?.id === prep.rootId ? prep : null
+  const isPreparingThis = !!(prepForThis && !prepForThis.error)
 
   // A story/novel can be about anything; Learn has to be about something.
   const canRun = bankSize > 0 && (formKind !== 'learn' || continuing !== null || topic.trim() !== '')
@@ -1935,16 +2110,31 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
         <b>+{today.study}</b> studying
       </span>
       {story ? (
-        // In the reader the clock is also its pause button.
+        // In the reader the clock is also its pause button, and shows auto-idle/suspended states.
         <button
-          className={`rt-clock${timer.paused ? ' paused' : ''}`}
+          className={`rt-clock${timer.paused ? ' paused' : timer.suspended || timer.idle ? ' idle' : ''}`}
           onClick={timer.togglePause}
           aria-pressed={timer.paused}
-          title={timer.paused ? 'Clock paused — tap to start it again' : 'Pause the reading clock'}
-          aria-label={timer.paused ? 'Resume the reading clock' : 'Pause the reading clock'}
+          title={
+            timer.paused
+              ? 'Clock paused — tap to start it again'
+              : timer.suspended
+                ? 'Clock paused while viewing translation, word family, mnemonic, or generating'
+                : timer.idle
+                  ? 'Auto-paused after 1 min without activity (kept 20s) — scroll or tap to resume'
+                  : 'Pause the reading clock'
+          }
+          aria-label={timer.paused || timer.idle ? 'Resume the reading clock' : 'Pause the reading clock'}
         >
-          <Icon name={timer.paused ? 'play' : 'pause'} /> <b>{formatDuration(timer.todaySecs)}</b>
-          {timer.paused && <span className="rt-paused">paused</span>}
+          <Icon name={timer.paused || timer.idle || timer.suspended ? 'play' : 'pause'} />{' '}
+          <b>{formatDuration(timer.todaySecs)}</b>
+          {timer.paused ? (
+            <span className="rt-paused">paused</span>
+          ) : timer.suspended ? (
+            <span className="rt-paused">paused</span>
+          ) : timer.idle ? (
+            <span className="rt-paused">idle</span>
+          ) : null}
         </button>
       ) : (
         <span>
@@ -2100,22 +2290,41 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                   </div>
                 </div>
                 {kind === 'story' && (
-                  <div className="field">
-                    <label>Chapters</label>
-                    <div className="seg-control">
-                      {CHAPTER_PRESETS.map((n) => (
-                        <button
-                          key={n}
-                          type="button"
-                          className={chapters === n ? 'on' : ''}
-                          title={n === 1 ? 'A single self-contained short story' : `A ${n}-chapter novel`}
-                          onClick={() => saveSettings({ storyChapters: n })}
-                        >
-                          {n === 1 ? 'Short story' : `${n} ch`}
-                        </button>
-                      ))}
+                  <>
+                    <div className="field">
+                      <label>Chapters</label>
+                      <div className="seg-control">
+                        {CHAPTER_PRESETS.map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            className={chapters === n ? 'on' : ''}
+                            title={n === 1 ? 'A single self-contained short story' : `A ${n}-chapter novel`}
+                            onClick={() => saveSettings({ storyChapters: n })}
+                          >
+                            {n === 1 ? 'Short story' : `${n} ch`}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                  </div>
+                    <div className="field">
+                      <label>Vibe</label>
+                      <div className="vibe-chips">
+                        {NOVEL_VIBES.map((v) => (
+                          <button
+                            key={v.id}
+                            type="button"
+                            className={`vibe-chip${vibe === v.id ? ' on' : ''}`}
+                            title={v.hint}
+                            onClick={() => saveSettings({ storyVibe: v.id })}
+                          >
+                            {v.label}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="note">{NOVEL_VIBES.find((v) => v.id === vibe)?.hint}</p>
+                    </div>
+                  </>
                 )}
                 <div className="field">
                   <label htmlFor="story-topic">
@@ -2420,6 +2629,9 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
         // The palette lives on the page, not the body, so the "N new" stat in
         // the header is painted the same colour as the words it counts.
         <div className="story-page" style={storyColorVars(settings.storyColors)}>
+          <div className="story-top-progress" aria-hidden="true">
+            <span style={{ width: `${progressPct}%` }} />
+          </div>
           {isNovel && rootNovel!.totalChapters > 1 ? (
             <div className="story-part-badge">
               {rootNovel!.bookTitle} · Chapter {chainIdx + 1} of {rootNovel!.totalChapters}
@@ -2445,189 +2657,193 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
               )}
             </p>
           )}
-          {story.summary &&
-            (isNovel ? (
-              <details className="story-spoiler">
-                <summary>Chapter summary (spoilers)</summary>
-                <p>{story.summary}</p>
+          <div className="story-book-meta">
+            {cast.length > 0 && (
+              <details className="story-pill-drawer">
+                <summary>Who’s who · {cast.length}</summary>
+                <div className="story-cast">
+                  <ul>
+                    {cast.map((c) => (
+                      <li key={c.name}>
+                        <b>{c.name}</b>
+                        <span> — {c.role}</span>
+                        {c.bio && <em>. {c.bio}</em>}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               </details>
-            ) : (
-              <p className="story-summary">
-                <b>{story.kind === 'learn' ? 'In short' : 'The story'}</b> {story.summary}
-              </p>
-            ))}
-          {plan && plan.length > 0 && (
-            <details className="story-plan">
-              <summary>The series</summary>
-              <ol>
-                {plan.map((line, i) => (
-                  <li key={i} className={i === chainIdx ? 'is-current' : i < chainIdx ? 'is-done' : ''}>
-                    {planTitle(line)}
-                  </li>
-                ))}
-              </ol>
-            </details>
-          )}
-          {isNovel && (story.scenePlan || story.ledger || rootNovel!.chapters.length > 1) && (
-            <details className="story-plan story-writers-notes">
-              <summary>Writer’s notes (spoilers)</summary>
-              <div className="writers-notes-body">
-                {story.scenePlan && (
-                  <div className="writers-notes-section">
-                    <div className="eyebrow">
-                      Chapter {story.scenePlan.chapterNumber} · {story.scenePlan.role}
-                    </div>
-                    {story.scenePlan.outlineRevisionNote && (
-                      <p className="note">Outline adjusted: {story.scenePlan.outlineRevisionNote}</p>
+            )}
+            <details className="story-pill-drawer">
+              <summary>
+                {cov.total > 0 ? `${covShares.known}% known · ` : ''}
+                {stats.words.toLocaleString()} words · ~{stats.readMin} min
+              </summary>
+              {cov.total > 0 && (
+                <div className="story-coverage">
+                  <div
+                    className="coverage-bar"
+                    role="img"
+                    aria-label={`${covShares.known}% known, ${covShares.learning}% learning, ${covShares.new}% new`}
+                  >
+                    <span className="cov-known" style={{ width: `${(cov.known / cov.total) * 100}%` }} />
+                    <span className="cov-learning" style={{ width: `${(cov.learning / cov.total) * 100}%` }} />
+                    <span className="cov-new" style={{ width: `${(cov.new / cov.total) * 100}%` }} />
+                  </div>
+                  <div className="coverage-legend">
+                    <span
+                      className="cov-known"
+                      title={`${cov.known} of the ${cov.total} words you'll read are ones you know — ${cov.distinct.known} different words`}
+                    >
+                      <b>{covShares.known}%</b> known
+                    </span>
+                    {cov.learning > 0 && (
+                      <span
+                        className="cov-learning"
+                        title={`${cov.learning} of the ${cov.total} words you'll read are still in study — ${cov.distinct.learning} different words`}
+                      >
+                        <b>{covShares.learning}%</b> learning · {cov.distinct.learning}
+                      </span>
                     )}
-                    <ol>
-                      {story.scenePlan.scenes.map((sc, i) => (
-                        <li key={i}>
-                          <b>{sc.setting}</b> ({sc.present.join(', ')}): {sc.action}{' '}
-                          <em>Shift: {sc.shift}</em>
-                        </li>
-                      ))}
-                    </ol>
-                    <p className="note">Closing beat: {story.scenePlan.endingImageOrBeat}</p>
+                    {cov.new > 0 && (
+                      <span
+                        className="cov-new"
+                        title={`${cov.new} of the ${cov.total} words you'll read aren't in your deck — ${cov.distinct.new} different words, highlighted below`}
+                      >
+                        <b>{covShares.new}%</b> new · {cov.distinct.new}
+                      </span>
+                    )}
+                    {covLevel && (
+                      <span className="coverage-level" title={covLevel.hint}>
+                        {covLevel.label}
+                        {cov.new > 0 && ` · a new word every ${Math.round(cov.total / cov.new)}`}
+                      </span>
+                    )}
                   </div>
+                </div>
+              )}
+              <div className="story-stats">
+                <span title="Words in the story">{stats.words} words</span>
+                <span title="Distinct words">{stats.unique} unique</span>
+                {stats.perSentence > 0 && (
+                  <span title="Average sentence length — longer sentences are harder to hold in your head">
+                    ~{stats.perSentence} per sentence
+                  </span>
                 )}
-                {story.ledger && story.ledger.characters.length > 0 && (
-                  <div className="writers-notes-section">
-                    <div className="eyebrow">Character epistemic state</div>
-                    <ul>
-                      {story.ledger.characters.map((c) => (
-                        <li key={c.name}>
-                          <b>{c.name}</b> — {c.situation} ({c.emotionalState})
-                          {c.knows.length > 0 && <div>Knows: {c.knows.join(' · ')}</div>}
-                          {c.believesOrAssumes.length > 0 && (
-                            <div>Assumes: {c.believesOrAssumes.join(' · ')}</div>
-                          )}
-                          {c.hiding.length > 0 && <div>Hiding: {c.hiding.join(' · ')}</div>}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
+                {troubleMet.length > 0 && (
+                  <span title={`Words you keep forgetting, woven into this story: ${troubleMet.join(', ')}`}>
+                    {troubleMet.length} trouble {troubleMet.length === 1 ? 'word' : 'words'}
+                  </span>
                 )}
-                {story.ledger && story.ledger.setupStatus.length > 0 && (
-                  <div className="writers-notes-section">
-                    <div className="eyebrow">Setups</div>
-                    <ul>
-                      {story.ledger.setupStatus.map((s) => (
-                        <li key={s.id}>
-                          <b>{s.id}</b>: {s.status}
-                          {s.note ? ` — ${s.note}` : ''}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
+                {stats.bankTotal > 0 && (
+                  <span
+                    className="story-stat-bank"
+                    title={`${stats.bankUsed} of the ${stats.bankTotal} words in your bank appear in this story`}
+                  >
+                    {stats.bankPct}% of your bank
+                  </span>
                 )}
-                {rootNovel!.chapters.length > 1 && (
-                  <div className="writers-notes-section">
-                    <div className="eyebrow">Book roadmap</div>
-                    <ol>
-                      {rootNovel!.chapters.map((ch, i) => (
-                        <li
-                          key={ch.number}
-                          className={i === chainIdx ? 'is-current' : i < chainIdx ? 'is-done' : ''}
-                        >
-                          [{ch.role}] {ch.intention} <em>(End: {ch.endingFeel})</em>
-                        </li>
-                      ))}
-                    </ol>
-                  </div>
-                )}
+                <span title="Estimated time to read">~{stats.readMin} min read</span>
               </div>
             </details>
-          )}
+            {story.summary &&
+              (isNovel ? (
+                <details className="story-pill-drawer">
+                  <summary>Chapter summary (spoilers)</summary>
+                  <p className="story-pill-text">{story.summary}</p>
+                </details>
+              ) : (
+                <p className="story-summary">
+                  <b>{story.kind === 'learn' ? 'In short' : 'The story'}</b> {story.summary}
+                </p>
+              ))}
+            {plan && plan.length > 0 && (
+              <details className="story-plan">
+                <summary>The series</summary>
+                <ol>
+                  {plan.map((line, i) => (
+                    <li key={i} className={i === chainIdx ? 'is-current' : i < chainIdx ? 'is-done' : ''}>
+                      {planTitle(line)}
+                    </li>
+                  ))}
+                </ol>
+              </details>
+            )}
+            {isNovel && (story.scenePlan || story.ledger || rootNovel!.chapters.length > 1) && (
+              <details className="story-plan story-writers-notes">
+                <summary>Writer’s notes (spoilers)</summary>
+                <div className="writers-notes-body">
+                  {story.scenePlan && (
+                    <div className="writers-notes-section">
+                      <div className="eyebrow">
+                        Chapter {story.scenePlan.chapterNumber} · {story.scenePlan.role}
+                      </div>
+                      {story.scenePlan.outlineRevisionNote && (
+                        <p className="note">Outline adjusted: {story.scenePlan.outlineRevisionNote}</p>
+                      )}
+                      <ol>
+                        {story.scenePlan.scenes.map((sc, i) => (
+                          <li key={i}>
+                            <b>{sc.setting}</b> ({sc.present.join(', ')}): {sc.action}{' '}
+                            <em>Shift: {sc.shift}</em>
+                          </li>
+                        ))}
+                      </ol>
+                      <p className="note">Closing beat: {story.scenePlan.endingImageOrBeat}</p>
+                    </div>
+                  )}
+                  {story.ledger && story.ledger.characters.length > 0 && (
+                    <div className="writers-notes-section">
+                      <div className="eyebrow">Character epistemic state</div>
+                      <ul>
+                        {story.ledger.characters.map((c) => (
+                          <li key={c.name}>
+                            <b>{c.name}</b> — {c.situation} ({c.emotionalState})
+                            {c.knows.length > 0 && <div>Knows: {c.knows.join(' · ')}</div>}
+                            {c.believesOrAssumes.length > 0 && (
+                              <div>Assumes: {c.believesOrAssumes.join(' · ')}</div>
+                            )}
+                            {c.hiding.length > 0 && <div>Hiding: {c.hiding.join(' · ')}</div>}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {story.ledger && story.ledger.setupStatus.length > 0 && (
+                    <div className="writers-notes-section">
+                      <div className="eyebrow">Setups</div>
+                      <ul>
+                        {story.ledger.setupStatus.map((s) => (
+                          <li key={s.id}>
+                            <b>{s.id}</b>: {s.status}
+                            {s.note ? ` — ${s.note}` : ''}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {rootNovel!.chapters.length > 1 && (
+                    <div className="writers-notes-section">
+                      <div className="eyebrow">Book roadmap</div>
+                      <ol>
+                        {rootNovel!.chapters.map((ch, i) => (
+                          <li
+                            key={ch.number}
+                            className={i === chainIdx ? 'is-current' : i < chainIdx ? 'is-done' : ''}
+                          >
+                            [{ch.role}] {ch.intention} <em>(End: {ch.endingFeel})</em>
+                          </li>
+                        ))}
+                      </ol>
+                    </div>
+                  )}
+                </div>
+              </details>
+            )}
+          </div>
           {annotatingId === story.id && (
             <p className="story-annotating">Still looking up the words and the English…</p>
           )}
-          {cast.length > 0 && (
-            <div className="story-cast">
-              <div className="eyebrow">Who’s who</div>
-              <ul>
-                {cast.map((c) => (
-                  <li key={c.name}>
-                    <b>{c.name}</b>
-                    <span> — {c.role}</span>
-                    {c.bio && <em>. {c.bio}</em>}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-          {/* What the text is made of, as a share of every word you'll read
-              — the thing that decides how hard it is. The bar is painted in
-              the same colours as the words themselves. */}
-          {cov.total > 0 && (
-            <div className="story-coverage">
-              <div
-                className="coverage-bar"
-                role="img"
-                aria-label={`${covShares.known}% known, ${covShares.learning}% learning, ${covShares.new}% new`}
-              >
-                <span className="cov-known" style={{ width: `${(cov.known / cov.total) * 100}%` }} />
-                <span className="cov-learning" style={{ width: `${(cov.learning / cov.total) * 100}%` }} />
-                <span className="cov-new" style={{ width: `${(cov.new / cov.total) * 100}%` }} />
-              </div>
-              <div className="coverage-legend">
-                <span
-                  className="cov-known"
-                  title={`${cov.known} of the ${cov.total} words you'll read are ones you know — ${cov.distinct.known} different words`}
-                >
-                  <b>{covShares.known}%</b> known
-                </span>
-                {cov.learning > 0 && (
-                  <span
-                    className="cov-learning"
-                    title={`${cov.learning} of the ${cov.total} words you'll read are still in study — ${cov.distinct.learning} different words`}
-                  >
-                    <b>{covShares.learning}%</b> learning · {cov.distinct.learning}
-                  </span>
-                )}
-                {cov.new > 0 && (
-                  <span
-                    className="cov-new"
-                    title={`${cov.new} of the ${cov.total} words you'll read aren't in your deck — ${cov.distinct.new} different words, highlighted below`}
-                  >
-                    <b>{covShares.new}%</b> new · {cov.distinct.new}
-                  </span>
-                )}
-                {covLevel && (
-                  <span className="coverage-level" title={covLevel.hint}>
-                    {covLevel.label}
-                    {cov.new > 0 && ` · a new word every ${Math.round(cov.total / cov.new)}`}
-                  </span>
-                )}
-              </div>
-            </div>
-          )}
-          <div className="story-stats">
-            <span title="Words in the story">{stats.words} words</span>
-            <span title="Distinct words">{stats.unique} unique</span>
-            {stats.perSentence > 0 && (
-              <span title="Average sentence length — longer sentences are harder to hold in your head">
-                ~{stats.perSentence} per sentence
-              </span>
-            )}
-            {troubleMet.length > 0 && (
-              <span
-               
-                title={`Words you keep forgetting, woven into this story: ${troubleMet.join(', ')}`}
-              >
-                {troubleMet.length} trouble {troubleMet.length === 1 ? 'word' : 'words'}
-              </span>
-            )}
-            {stats.bankTotal > 0 && (
-              <span
-                className="story-stat-bank"
-                title={`${stats.bankUsed} of the ${stats.bankTotal} words in your bank appear in this story`}
-              >
-                {stats.bankPct}% of your bank
-              </span>
-            )}
-            <span title="Estimated time to read">~{stats.readMin} min read</span>
-          </div>
 
           <div className={`story-read-bar${moreOpen ? ' more-open' : ''}`}>
             {/* One slim, always-visible row: play, how far through you are,
@@ -2716,6 +2932,37 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
             </div>
             {/* Always in view while reading, folded or not. */}
             <div className="story-bar-today">{todayLine}</div>
+            {((canPrepareNext && (progress >= 0.65 || !!prepForThis)) ||
+              (isNovel && !!nextPart && progress >= 0.65 && progress < 0.96)) && (
+              <div className="story-prep-strip">
+                {nextPart ? (
+                  <button className="story-prep-ready" onClick={() => openStory(nextPart)}>
+                    ✓ Chapter {chainIdx + 2} ready — open →
+                  </button>
+                ) : isPreparingThis ? (
+                  <span className="story-prep-status">
+                    Preparing Chapter {chainIdx + 2} · {prepForThis!.label}…
+                  </span>
+                ) : prepForThis?.error ? (
+                  <>
+                    <span className="note error-note">{prepForThis.error}</span>
+                    <button
+                      className="btn small ghost"
+                      onClick={() => void prepareNextChapter(chain[0], story, chainIdx + 2)}
+                    >
+                      Retry
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    className="btn small ghost"
+                    onClick={() => void prepareNextChapter(chain[0], story, chainIdx + 2)}
+                  >
+                    ✦ Prepare Ch {chainIdx + 2} in background
+                  </button>
+                )}
+              </div>
+            )}
 
             {moreOpen && (
             <div className="story-bar-controls">
@@ -2877,6 +3124,15 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                 <Icon name="x" /> Remove marker
               </button>
             )}
+            {canPrepareNext && !isPreparingThis && (
+              <button
+                className="btn small ghost"
+                onClick={() => void prepareNextChapter(chain[0], story, chainIdx + 2)}
+                title="Generate the next chapter silently while you finish reading"
+              >
+                ✦ Prepare Ch {chainIdx + 2}
+              </button>
+            )}
             </div>
             )}
           </div>
@@ -3034,6 +3290,8 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                 className="story-nudge-input"
                 value={nudge}
                 onChange={(e) => setNudge(e.target.value)}
+                onFocus={() => setInInput(true)}
+                onBlur={() => setInInput(false)}
                 placeholder="Note to the author (optional) — e.g. slow down for a quiet scene"
                 disabled={loading}
               />
@@ -3051,7 +3309,7 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                 </button>
                 <button
                   className="btn accent"
-                  disabled={loading}
+                  disabled={loading || isPreparingThis}
                   onClick={() =>
                     void runNovelChapter({
                       blueprint: rootNovel!,
@@ -3063,9 +3321,11 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                     })
                   }
                 >
-                  {loading
-                    ? `${steps.find((s) => s.ms == null)?.label ?? 'Planning'}…`
-                    : `Write Chapter ${chainIdx + 2} →`}
+                  {isPreparingThis
+                    ? `Preparing Chapter ${chainIdx + 2} (${prepForThis!.label})…`
+                    : loading
+                      ? `${steps.find((s) => s.ms == null)?.label ?? 'Planning'}…`
+                      : `Write Chapter ${chainIdx + 2} →`}
                 </button>
               </div>
             </div>
@@ -3492,6 +3752,30 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                 })()}
                 {selectedFamily.length > 0 && ` (${selectedFamily.length} in your deck)`} ›
               </button>
+            )}
+            {selectedSentenceKey && (
+              <>
+                <button
+                  className="word-sheet-sentence-link"
+                  disabled={sentenceNoteBusy}
+                  onClick={() => void toggleSentenceNote(selectedSentenceKey)}
+                >
+                  {sentenceNoteBusy
+                    ? 'Translating sentence…'
+                    : sentenceNoteOpen && selectedSentenceNote
+                      ? 'Hide sentence translation'
+                      : 'Translate & explain sentence'}
+                </button>
+                {sentenceNoteError && <p className="note error-note">{sentenceNoteError}</p>}
+                {sentenceNoteOpen && selectedSentenceNote && (
+                  <div className="word-sheet-sentence-note">
+                    <div className="sentence-note-en">{selectedSentenceNote.translation}</div>
+                    {selectedSentenceNote.nuance && (
+                      <div className="sentence-note-nuance">{selectedSentenceNote.nuance}</div>
+                    )}
+                  </div>
+                )}
+              </>
             )}
             {thumb && selectedHasExtras && (
               <button className="word-sheet-more" onClick={() => setSheetMore((m) => !m)}>
