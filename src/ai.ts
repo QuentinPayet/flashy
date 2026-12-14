@@ -124,8 +124,16 @@ async function postJson<T>(
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       throw new Error('You’re offline — this needs a connection.')
     }
+    const isLocal =
+      typeof window !== 'undefined' &&
+      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+    if (isLocal) {
+      throw new Error(
+        'Could not reach the AI endpoint. If you are running locally, use `npm run dev:vercel` so the API functions are served.',
+      )
+    }
     throw new Error(
-      'Could not reach the AI endpoint. If you are running locally, use `npm run dev:vercel` so the API functions are served.',
+      'Connection lost while waiting for the server — if you switched apps or locked your screen, keep Flashy open and try again.',
     )
   }
   if (!res.ok) {
@@ -1879,8 +1887,9 @@ export async function writeDialogueDraft(
         DIALOGUE_STORY_SCHEMA,
         {
           tier: 'story',
-          effort: 'medium',
           label: 'dialogue',
+          budgetMs: CHUNK_BUDGET_MS,
+          tries: 2,
           onMeta,
         },
       ),
