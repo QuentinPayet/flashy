@@ -89,6 +89,7 @@ import { PromptPreview, type PromptPreviewData } from './PromptPreview'
 import { familyStems, rootCandidates } from '../lemma'
 import { familySections, listFamily, type FamilyList, type FamilyStatus } from '../family'
 import { buildLexicon, defKey, nameTokens, splitSentences, tokenizeWords, countWords } from '../text'
+import { getZhBaseWords, loadZhBaseWords } from '../zhLexicon'
 import { storyColorVars } from '../storyColors'
 import { explainAffixes } from '../affixes'
 import { useSettings, saveSettings } from '../useSettings'
@@ -354,6 +355,17 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
       live = false
     }
   }, [langCode])
+  const [zhBaseWords, setZhBaseWords] = useState<Set<string> | null>(() => getZhBaseWords())
+  useEffect(() => {
+    if (langCode !== 'zh' || zhBaseWords) return
+    let live = true
+    void loadZhBaseWords().then((w) => {
+      if (live) setZhBaseWords(w)
+    })
+    return () => {
+      live = false
+    }
+  }, [langCode, zhBaseWords])
   const commonEntries = useMemo(() => (commonList ? entriesOf(commonList) : []), [commonList])
   const commonIndex = useMemo(() => rankIndex(commonEntries), [commonEntries])
   // The word families that go with the list — each root's counted forms with
@@ -605,9 +617,10 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
             names: story?.characterNames,
             glossary: (story?.glossary ?? []).map((g) => g.word),
             deck: (cards ?? []).map((c) => c.word),
+            base: zhBaseWords,
           })
         : undefined,
-    [langCode, story?.characterNames, story?.glossary, cards],
+    [langCode, story?.characterNames, story?.glossary, cards, zhBaseWords],
   )
 
   // Tap-to-define lookup: glossary from the model, plus the word bank as fallback.
@@ -881,7 +894,8 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
   // across every saved story so a whole deck can be made offline-ready at once.
   const missing = useMemo(
     () => (story ? missingDefinitions(story, cards ?? [], langCode) : []),
-    [story, cards, langCode],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [story, cards, langCode, zhBaseWords],
   )
   const missingAll = useMemo(
     () =>
@@ -889,7 +903,8 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
         (n, s) => n + missingDefinitions(s, cards ?? [], langCode).length,
         0,
       ),
-    [savedStories, cards, langCode],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [savedStories, cards, langCode, zhBaseWords],
   )
 
   if (!deck || !cards) return null
@@ -1484,6 +1499,67 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     }
   }
 
+  /** Top up any words missing from `glossary` via batched `defineWords` calls. */
+  async function topUpGlossaryStragglers(saved: SavedStory, glossary: SavedStory['glossary']) {
+    if (!deck) return
+    if (langCode === 'zh') {
+      const w = await loadZhBaseWords()
+      setZhBaseWords((cur) => cur ?? w)
+    }
+    const stragglers = missingDefinitions({ ...saved, glossary }, cards ?? [], langCode)
+    if (stragglers.length === 0) return
+    try {
+      const batches: (typeof stragglers)[] = []
+      for (let i = 0; i < stragglers.length; i += DEFINE_BATCH) {
+        batches.push(stragglers.slice(i, i + DEFINE_BATCH))
+      }
+      const maps = await Promise.all(
+        batches.map((batch) =>
+          defineWords({
+            deck,
+            words: batch.map(({ word, sentence }) => ({ word, sentence })),
+          }).catch(() => new Map()),
+        ),
+      )
+      const added: SavedStory['glossary'] = []
+      batches.forEach((batch, bi) => {
+        const map = maps[bi]
+        for (const m of batch) {
+          const got = map.get(m.word.trim().toLowerCase())
+          if (got) {
+            added.push({
+              word: m.word,
+              meaning: got.meaning,
+              isNew: got.isContentWord,
+              roman: got.roman,
+              emoji: got.emoji,
+              root: got.root,
+              rootMeaning: got.rootMeaning,
+              band: bandOf(got.band),
+            })
+          }
+        }
+      })
+      if (added.length > 0) {
+        const rec = await db.stories.get(saved.id)
+        if (rec) {
+          const seen = new Set((rec.glossary ?? []).map((e) => defKey(e.word)))
+          const fresh = added.filter((e) => {
+            const k = defKey(e.word)
+            return k && !seen.has(k) && seen.add(k)
+          })
+          if (fresh.length > 0) {
+            const fullGlossary = [...(rec.glossary ?? []), ...fresh]
+            await db.stories.update(saved.id, { glossary: fullGlossary })
+            setStory((cur) => (cur && cur.id === saved.id ? { ...cur, glossary: fullGlossary } : cur))
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('[story] glossary straggler top-up failed', err)
+    }
+  }
+
   /** Fill in the English, the summary and the glossary of a story that is
    *  already saved and already readable. Runs after generation, and again
    *  whenever a story is opened without them — an annotation lost to a closed
@@ -1514,67 +1590,56 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
       })
       await db.stories.update(saved.id, { translation, summary, glossary })
       setStory((cur) => (cur?.id === saved.id ? { ...cur, translation, summary, glossary } : cur))
-
-      // If any glossary chunk dropped words (common near the end of long runs),
-      // top them up automatically in batches so the reader isn't left tapping
-      // words one by one. Best-effort: never fails the main annotation pass.
-      const stragglers = missingDefinitions({ ...saved, glossary }, cards ?? [], langCode)
-      if (stragglers.length > 0) {
-        try {
-          const batches: typeof stragglers[] = []
-          for (let i = 0; i < stragglers.length; i += DEFINE_BATCH) {
-            batches.push(stragglers.slice(i, i + DEFINE_BATCH))
-          }
-          const maps = await Promise.all(
-            batches.map((batch) =>
-              defineWords({
-                deck,
-                words: batch.map(({ word, sentence }) => ({ word, sentence })),
-              }).catch(() => new Map()),
-            ),
-          )
-          const added: SavedStory['glossary'] = []
-          batches.forEach((batch, bi) => {
-            const map = maps[bi]
-            for (const m of batch) {
-              const got = map.get(m.word.trim().toLowerCase())
-              if (got) {
-                added.push({
-                  word: m.word,
-                  meaning: got.meaning,
-                  isNew: got.isContentWord,
-                  roman: got.roman,
-                  emoji: got.emoji,
-                  root: got.root,
-                  rootMeaning: got.rootMeaning,
-                  band: bandOf(got.band),
-                })
-              }
-            }
-          })
-          if (added.length > 0) {
-            const rec = await db.stories.get(saved.id)
-            if (rec) {
-              const seen = new Set((rec.glossary ?? []).map((e) => defKey(e.word)))
-              const fresh = added.filter((e) => {
-                const k = defKey(e.word)
-                return k && !seen.has(k) && seen.add(k)
-              })
-              if (fresh.length > 0) {
-                const fullGlossary = [...(rec.glossary ?? []), ...fresh]
-                await db.stories.update(saved.id, { glossary: fullGlossary })
-                setStory((cur) => (cur?.id === saved.id ? { ...cur, glossary: fullGlossary } : cur))
-              }
-            }
-          }
-        } catch (err) {
-          console.warn('[story] glossary straggler top-up failed', err)
-        }
-      }
+      await topUpGlossaryStragglers(saved, glossary)
     } catch (e) {
       // Nothing is lost: the story is on disk, words resolve on tap, and
       // opening it again tries the whole thing once more.
       console.warn('[story] annotation failed — reopening the story retries it', e)
+    } finally {
+      annotating.current.delete(saved.id)
+      setAnnotatingId((cur) => (cur === saved.id ? null : cur))
+    }
+  }
+
+  /** Rebuild a saved story's glossary from scratch (helpful for replacing old
+   *  1-character entries or incomplete runs). */
+  async function refreshGlossary(saved: SavedStory) {
+    if (!deck || annotating.current.has(saved.id) || filling !== null) return
+    annotating.current.add(saved.id)
+    setAnnotatingId(saved.id)
+    setFillError('')
+    try {
+      if (langCode === 'zh') {
+        const w = await loadZhBaseWords()
+        setZhBaseWords((cur) => cur ?? w)
+      }
+      const { translation, summary, glossary } = await annotateStory({
+        deck,
+        prose: {
+          title: saved.title,
+          story: saved.story,
+          characterNames: saved.characterNames ?? [],
+          bible: saved.bible ?? { logline: '', cast: [], places: [], facts: [], openThreads: [] },
+        },
+        bankWords: (cards ?? []).filter((c) => c.known || inRotation(c)).map((c) => c.word),
+        knownGlossary: [],
+        kind: saved.kind,
+      })
+      const nextTranslation = translation || saved.translation
+      const nextSummary = summary || saved.summary
+      await db.stories.update(saved.id, {
+        translation: nextTranslation,
+        summary: nextSummary,
+        glossary,
+      })
+      setStory((cur) =>
+        cur?.id === saved.id
+          ? { ...cur, translation: nextTranslation, summary: nextSummary, glossary }
+          : cur,
+      )
+      await topUpGlossaryStragglers(saved, glossary)
+    } catch (e) {
+      setFillError((e instanceof Error && e.message) || 'Refresh failed — please try again.')
     } finally {
       annotating.current.delete(saved.id)
       setAnnotatingId((cur) => (cur === saved.id ? null : cur))
@@ -1875,6 +1940,10 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
   // into its saved glossary — the "make this readable on a plane" button. Same
   // work `lookupMissing` does one tap at a time, done while there's a network.
   async function fillGlossary(targets: SavedStory[]) {
+    if (langCode === 'zh') {
+      const w = await loadZhBaseWords()
+      setZhBaseWords((cur) => cur ?? w)
+    }
     const jobs = targets
       .map((s) => ({ story: s, words: missingDefinitions(s, cards ?? [], langCode) }))
       .filter((j) => j.words.length > 0)
@@ -3718,6 +3787,14 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                 : missing.length > 0
                   ? `✦ Save for offline (${missing.length})`
                   : '✓ Ready offline'}
+            </button>
+            <button
+              className="btn ghost small"
+              onClick={() => void refreshGlossary(story)}
+              disabled={annotatingId === story.id || filling !== null}
+              title="Rebuild this story’s word glossary from scratch"
+            >
+              {annotatingId === story.id ? 'Refreshing…' : '↻ Refresh glossary'}
             </button>
             {/* A story can arrive without its English: the translation pass is
                 allowed to fail rather than take the story down with it. Offer

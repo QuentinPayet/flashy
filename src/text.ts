@@ -47,6 +47,8 @@ export function nameTokens(
 export interface WordLexicon {
   /** Normalized word → tier: 1 = deck, 2 = glossary, 3 = character name. */
   tiers: Map<string, 1 | 2 | 3>
+  /** Optional static base dictionary of multi-char words (never copied). */
+  base?: ReadonlySet<string>
   maxLen: number
 }
 
@@ -56,9 +58,11 @@ export function buildLexicon(sources: {
   names?: Iterable<string>
   glossary?: Iterable<string>
   deck?: Iterable<string>
+  base?: ReadonlySet<string> | null
 }): WordLexicon {
   const tiers = new Map<string, 1 | 2 | 3>()
-  let maxLen = 1
+  const base = sources.base && sources.base.size > 0 ? sources.base : undefined
+  let maxLen = base ? 6 : 1
   const addAll = (items: Iterable<string> | undefined, tier: 1 | 2 | 3) => {
     if (!items) return
     for (const raw of items) {
@@ -72,7 +76,7 @@ export function buildLexicon(sources: {
   addAll(sources.deck, 1)
   addAll(sources.glossary, 2)
   addAll(sources.names, 3)
-  return { tiers, maxLen }
+  return { tiers, base, maxLen }
 }
 
 const HAS_HAN = /\p{Script=Han}/u
@@ -129,7 +133,8 @@ function segmentChineseRun(run: string, lexicon: WordLexicon): string[] {
       }
       const sub = run.slice(i, j)
       const L = j - i
-      const tier = lexicon.tiers.get(sub.toLowerCase())
+      const lower = sub.toLowerCase()
+      const tier = lexicon.tiers.get(lower)
 
       let score = -Infinity
       if (tier === 3) {
@@ -138,6 +143,8 @@ function segmentChineseRun(run: string, lexicon: WordLexicon): string[] {
         score = L >= 2 ? 14 * (L - 1) + 6 : 4
       } else if (tier === 1) {
         score = L >= 2 ? 12 * (L - 1) + 2 : 2
+      } else if (L >= 2 && lexicon.base?.has(lower)) {
+        score = 10 * (L - 1) + 2
       } else if (
         L >= 2 &&
         ASCII_ALNUM.test(sub) &&
@@ -193,7 +200,7 @@ export function tokenizeWords(
   langCode: string | null,
   lexicon?: WordLexicon,
 ): string[] {
-  if (langCode === 'zh' && lexicon && lexicon.tiers.size > 0) {
+  if (langCode === 'zh' && lexicon && (lexicon.tiers.size > 0 || (lexicon.base?.size ?? 0) > 0)) {
     const out: string[] = []
     for (const part of text.split(RUN_SPLIT)) {
       if (!part) continue

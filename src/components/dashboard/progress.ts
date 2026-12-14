@@ -3,6 +3,7 @@ import { definable } from '../../glossary'
 import { rootCandidates } from '../../lemma'
 import { langCodeFor } from '../../speech'
 import { buildLexicon, defKey, nameTokens, tokenizeWords } from '../../text'
+import { getZhBaseWords } from '../../zhLexicon'
 import { nextDay, normalizeDay, startOfDay } from '../../time'
 
 /** The first day the reading clock counted only active reading (see
@@ -117,6 +118,7 @@ export function newPer100(
           names: story.characterNames,
           glossary: (story.glossary ?? []).map((g) => g.word),
           deck: [...addedAt.keys(), ...ignored],
+          base: getZhBaseWords(),
         })
       : undefined
   const cache = new Map<string, 'own' | 'new' | 'skip'>()

@@ -9,6 +9,7 @@
 import type { Card, SavedStory } from './db'
 import { rootCandidates } from './lemma'
 import { buildLexicon, defKey, splitSentences, tokenizeWords } from './text'
+import { getZhBaseWords } from './zhLexicon'
 
 export interface MissingWord {
   /** Surface form as it appears in the story, punctuation stripped. */
@@ -44,6 +45,7 @@ export function missingDefinitions(
           names: story.characterNames,
           glossary: (story.glossary ?? []).map((g) => g.word),
           deck: cards.map((c) => c.word),
+          base: getZhBaseWords(),
         })
       : undefined
 

@@ -83,6 +83,34 @@ describe('tokenizeWords', () => {
     expect(tokens).toContain('WiFi密码')
     expect(tokens).toContain('B超')
   })
+
+  it('uses base lexicon for multi-char words on empty decks and beats 1-char glossary splits', () => {
+    const base = new Set(['香菜', '过敏', '甜品', '结账', '服务员'])
+    const text = '服务员说香菜过敏的话甜品免单结账'
+    const lexEmpty = buildLexicon({ base })
+    const tokensEmpty = tokenizeWords(text, 'zh', lexEmpty)
+    expect(tokensEmpty.join('')).toBe(text)
+    expect(tokensEmpty).toContain('服务员')
+    expect(tokensEmpty).toContain('香菜')
+    expect(tokensEmpty).toContain('过敏')
+    expect(tokensEmpty).toContain('甜品')
+    expect(tokensEmpty).toContain('结账')
+
+    // Poisoned 1-char glossary entries must not break multi-char base words,
+    // while multi-char glossary & names still outrank base entries.
+    const lexPoisoned = buildLexicon({
+      names: ['小陈'],
+      glossary: ['香', '菜', '过', '敏', '开小差', '小程序'],
+      base,
+    })
+    const tokens = tokenizeWords('小陈对香菜过敏，小程序开小差了', 'zh', lexPoisoned)
+    expect(tokens.join('')).toBe('小陈对香菜过敏，小程序开小差了')
+    expect(tokens).toContain('小陈')
+    expect(tokens).toContain('香菜')
+    expect(tokens).toContain('过敏')
+    expect(tokens).toContain('小程序')
+    expect(tokens).toContain('开小差')
+  })
 })
 
 describe('nameTokens', () => {

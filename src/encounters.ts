@@ -16,6 +16,7 @@
 
 import type { SavedStory } from './db'
 import { buildLexicon, defKey, tokenizeWords } from './text'
+import { getZhBaseWords } from './zhLexicon'
 
 /** What the stories say about one word. */
 export interface Encounter {
@@ -39,18 +40,28 @@ export interface Encounter {
  *  story every few seconds while reading. */
 const firstIndexCache = new Map<
   number,
-  { text: string; glossaryLen: number; index: Map<string, [number, string]> }
+  { text: string; glossaryLen: number; hasBase: boolean; index: Map<string, [number, string]> }
 >()
 
 function firstIndexByKey(story: SavedStory, langCode: string | null): Map<string, [number, string]> {
   const glossaryLen = story.glossary?.length ?? 0
+  const base = langCode === 'zh' ? getZhBaseWords() : null
+  const hasBase = !!(base && base.size > 0)
   const hit = firstIndexCache.get(story.id)
-  if (hit && hit.text === story.story && hit.glossaryLen === glossaryLen) return hit.index
+  if (
+    hit &&
+    hit.text === story.story &&
+    hit.glossaryLen === glossaryLen &&
+    hit.hasBase === hasBase
+  ) {
+    return hit.index
+  }
   const lexicon =
     langCode === 'zh'
       ? buildLexicon({
           names: story.characterNames,
           glossary: (story.glossary ?? []).map((g) => g.word),
+          base,
         })
       : undefined
   const index = new Map<string, [number, string]>()
@@ -61,7 +72,7 @@ function firstIndexByKey(story: SavedStory, langCode: string | null): Map<string
     w++
     if (!index.has(key)) index.set(key, [w, tok.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')])
   }
-  firstIndexCache.set(story.id, { text: story.story, glossaryLen, index })
+  firstIndexCache.set(story.id, { text: story.story, glossaryLen, hasBase, index })
   return index
 }
 
