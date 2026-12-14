@@ -167,26 +167,34 @@ export interface StoryStep {
   meta?: CallMeta
 }
 
-const CARDS_SCHEMA = {
-  type: 'OBJECT',
-  properties: {
-    cards: {
-      type: 'ARRAY',
-      items: {
-        type: 'OBJECT',
-        properties: {
-          word: { type: 'STRING' },
-          meaning: { type: 'STRING' },
-          example: { type: 'STRING' },
-          exampleTranslation: { type: 'STRING' },
-          emoji: { type: 'STRING' },
-          roman: { type: 'STRING' },
+const CARDS_ITEM_PROPS = {
+  word: { type: 'STRING' },
+  meaning: { type: 'STRING' },
+  example: { type: 'STRING' },
+  exampleTranslation: { type: 'STRING' },
+  emoji: { type: 'STRING' },
+  roman: { type: 'STRING' },
+}
+
+const CARDS_ITEM_REQUIRED = ['word', 'meaning', 'example', 'exampleTranslation', 'emoji']
+
+export function cardsSchemaFor(language: string) {
+  return {
+    type: 'OBJECT',
+    properties: {
+      cards: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: CARDS_ITEM_PROPS,
+          required: requiresRoman(language)
+            ? [...CARDS_ITEM_REQUIRED, 'roman']
+            : CARDS_ITEM_REQUIRED,
         },
-        required: ['word', 'meaning', 'example', 'exampleTranslation', 'emoji'],
       },
     },
-  },
-  required: ['cards'],
+    required: ['cards'],
+  }
 }
 
 /** Spoken Mainland Mandarin guardrails: keep away from stiff 书面语 and push
@@ -287,7 +295,7 @@ export async function generateCards(opts: {
   const exclusions = [...existingWords, ...blacklistedWords]
   const prompt = buildGenerateCardsPrompt(opts)
 
-  const parsed = await callGeminiJson<{ cards: Suggestion[] }>(prompt, CARDS_SCHEMA)
+  const parsed = await callGeminiJson<{ cards: Suggestion[] }>(prompt, cardsSchemaFor(opts.deck.language))
 
   // Belt-and-suspenders: filter exclusions client-side too
   const excluded = new Set(exclusions.map((w) => w.trim().toLowerCase()))
@@ -442,9 +450,32 @@ function CASUAL_FORM_RULE(language: string): string {
   return `Where a word is a casual spoken form of a more standard ${language} word, end its meaning with "(casual for <standard form>)"${eg}.`
 }
 
-/** Shared instruction for the optional "roman" field: standard learner
- *  romanization for non-Latin scripts, omitted entirely for Latin ones. */
+const NON_LATIN_CODES = new Set([
+  'zh',
+  'yue',
+  'ja',
+  'ko',
+  'th',
+  'ru',
+  'uk',
+  'ar',
+  'hi',
+  'el',
+  'he',
+  'ml',
+])
+
+export function requiresRoman(language: string): boolean {
+  const code = langCodeFor(language)
+  return code !== null && NON_LATIN_CODES.has(code)
+}
+
+/** Shared instruction for the "roman" field: standard learner romanization for
+ *  non-Latin scripts, omitted entirely for Latin ones. */
 function ROMAN_RULE(language: string, what: string): string {
+  if (langCodeFor(language) === 'zh') {
+    return `ALWAYS give ${what} a non-empty "roman" field with Hanyu Pinyin including tone marks (e.g. "fúwùyuán", "bù hǎoyìsi"), never omitting tone marks or leaving it blank.`
+  }
   return `If ${language} is NOT written in the Latin alphabet (e.g. Thai, Chinese, Japanese, Korean, Russian, Arabic…), give ${what} a "roman" field with its romanization, using the standard learner system for the language (Thai: Royal Thai General System with tone-friendly vowels; Chinese: Hanyu Pinyin with tone marks; Japanese: Hepburn; Korean: Revised Romanization). If ${language} uses the Latin alphabet, omit the "roman" field entirely.`
 }
 
@@ -465,28 +496,36 @@ export interface Story {
   nextChoices?: string[]
 }
 
-const GLOSSARY_ARRAY = {
-  type: 'ARRAY',
-  items: {
-    type: 'OBJECT',
-    properties: {
-      word: { type: 'STRING' },
-      meaning: { type: 'STRING' },
-      isNew: { type: 'BOOLEAN' },
-      roman: { type: 'STRING' },
-      emoji: { type: 'STRING' },
-      root: { type: 'STRING' },
-      rootMeaning: { type: 'STRING' },
-      band: { type: 'INTEGER' },
-    },
-    required: ['word', 'meaning', 'isNew'],
-  },
+const GLOSSARY_ITEM_PROPS = {
+  word: { type: 'STRING' },
+  meaning: { type: 'STRING' },
+  isNew: { type: 'BOOLEAN' },
+  roman: { type: 'STRING' },
+  emoji: { type: 'STRING' },
+  root: { type: 'STRING' },
+  rootMeaning: { type: 'STRING' },
+  band: { type: 'INTEGER' },
 }
 
-const GLOSSARY_SCHEMA = {
-  type: 'OBJECT',
-  properties: { glossary: GLOSSARY_ARRAY },
-  required: ['glossary'],
+const GLOSSARY_ITEM_REQUIRED = ['word', 'meaning', 'isNew']
+
+export function glossarySchemaFor(language: string) {
+  return {
+    type: 'OBJECT',
+    properties: {
+      glossary: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: GLOSSARY_ITEM_PROPS,
+          required: requiresRoman(language)
+            ? [...GLOSSARY_ITEM_REQUIRED, 'roman']
+            : GLOSSARY_ITEM_REQUIRED,
+        },
+      },
+    },
+    required: ['glossary'],
+  }
 }
 
 /** The writing call's shape: a title and the story, nothing else. Every other
@@ -940,7 +979,7 @@ async function glossaryFor(opts: {
           characterNames: story.characterNames,
           alreadyGlossed,
         }),
-        GLOSSARY_SCHEMA,
+        glossarySchemaFor(deck.language),
         {
           label: chunks.length > 1 ? `glossary-${i + 1}/${chunks.length}` : 'glossary',
           budgetMs: CHUNK_BUDGET_MS,
@@ -2215,18 +2254,24 @@ export async function generateFamily(opts: {
   return { rootMeaning: (out.rootMeaning ?? '').trim(), forms }
 }
 
-const DEFINE_SCHEMA = {
-  type: 'OBJECT',
-  properties: {
-    meaning: { type: 'STRING' },
-    isContentWord: { type: 'BOOLEAN' },
-    roman: { type: 'STRING' },
-    emoji: { type: 'STRING' },
-    root: { type: 'STRING' },
-    rootMeaning: { type: 'STRING' },
-    band: { type: 'INTEGER' },
-  },
-  required: ['meaning', 'isContentWord'],
+const DEFINE_PROPS = {
+  meaning: { type: 'STRING' },
+  isContentWord: { type: 'BOOLEAN' },
+  roman: { type: 'STRING' },
+  emoji: { type: 'STRING' },
+  root: { type: 'STRING' },
+  rootMeaning: { type: 'STRING' },
+  band: { type: 'INTEGER' },
+}
+
+const DEFINE_REQUIRED = ['meaning', 'isContentWord']
+
+export function defineSchemaFor(language: string) {
+  return {
+    type: 'OBJECT',
+    properties: DEFINE_PROPS,
+    required: requiresRoman(language) ? [...DEFINE_REQUIRED, 'roman'] : DEFINE_REQUIRED,
+  }
 }
 
 /** Define a single word on demand — fallback for story words the glossary missed. */
@@ -2248,31 +2293,33 @@ export async function defineWord(opts: {
   ]
     .filter(Boolean)
     .join('\n')
-  return callGeminiJson<WordDefinition>(prompt, DEFINE_SCHEMA)
+  return callGeminiJson<WordDefinition>(prompt, defineSchemaFor(deck.language))
 }
 
-const DEFINE_MANY_SCHEMA = {
-  type: 'OBJECT',
-  properties: {
-    items: {
-      type: 'ARRAY',
+const DEFINE_MANY_ITEM_PROPS = {
+  word: { type: 'STRING' },
+  ...DEFINE_PROPS,
+}
+
+const DEFINE_MANY_REQUIRED = ['word', 'meaning', 'isContentWord']
+
+export function defineManySchemaFor(language: string) {
+  return {
+    type: 'OBJECT',
+    properties: {
       items: {
-        type: 'OBJECT',
-        properties: {
-          word: { type: 'STRING' },
-          meaning: { type: 'STRING' },
-          isContentWord: { type: 'BOOLEAN' },
-          roman: { type: 'STRING' },
-          emoji: { type: 'STRING' },
-          root: { type: 'STRING' },
-          rootMeaning: { type: 'STRING' },
-          band: { type: 'INTEGER' },
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: DEFINE_MANY_ITEM_PROPS,
+          required: requiresRoman(language)
+            ? [...DEFINE_MANY_REQUIRED, 'roman']
+            : DEFINE_MANY_REQUIRED,
         },
-        required: ['word', 'meaning', 'isContentWord'],
       },
     },
-  },
-  required: ['items'],
+    required: ['items'],
+  }
 }
 
 /** Keep a band only if it is one of ours. */
@@ -2316,7 +2363,7 @@ export async function defineWords(opts: {
 
   const parsed = await callGeminiJson<{
     items: ({ word: string } & WordDefinition)[]
-  }>(prompt, DEFINE_MANY_SCHEMA, {
+  }>(prompt, defineManySchemaFor(deck.language), {
     label: 'define-words',
     budgetMs: CHUNK_BUDGET_MS,
     tries: CHUNK_TRIES,

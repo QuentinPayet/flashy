@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useDeck } from '../useDeck'
 import { useReadingTimer } from '../useReadingTimer'
@@ -90,6 +90,7 @@ import { familyStems, rootCandidates } from '../lemma'
 import { familySections, listFamily, type FamilyList, type FamilyStatus } from '../family'
 import { buildLexicon, defKey, nameTokens, splitSentences, tokenizeWords, countWords } from '../text'
 import { getZhBaseWords, loadZhBaseWords } from '../zhLexicon'
+import { getZhPinyin, loadZhPinyin, type ZhPinyinFn } from '../zhPinyin'
 import { storyColorVars } from '../storyColors'
 import { explainAffixes } from '../affixes'
 import { useSettings, saveSettings } from '../useSettings'
@@ -185,10 +186,6 @@ interface Definition {
   isName?: boolean
   /** The sentence in which the word was tapped (for instant sentence translation/nuance). */
   sentence?: string
-  /** Token coordinates inside `layout.rows` so the pop-up can expand left/right into a phrase. */
-  sentenceIdx?: number
-  startTok?: number
-  endTok?: number
 }
 
 /** A plan line's title — the part before its colon (see `planCourse`). */
@@ -373,6 +370,27 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
       live = false
     }
   }, [langCode, zhBaseWords])
+  const [zhPinyin, setZhPinyin] = useState<ZhPinyinFn | null>(() => getZhPinyin())
+  useEffect(() => {
+    if (langCode !== 'zh' || zhPinyin) return
+    let live = true
+    void loadZhPinyin().then((fn) => {
+      if (live) setZhPinyin(() => fn)
+    })
+    return () => {
+      live = false
+    }
+  }, [langCode, zhPinyin])
+  const romanFor = useCallback(
+    (word: string, roman?: string): string | undefined => {
+      const explicit = roman?.trim()
+      if (explicit) return explicit
+      if (langCode !== 'zh' || !zhPinyin) return undefined
+      const clean = word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+      return clean ? zhPinyin(clean) : undefined
+    },
+    [langCode, zhPinyin],
+  )
   const commonEntries = useMemo(() => (commonList ? entriesOf(commonList) : []), [commonList])
   const commonIndex = useMemo(() => rankIndex(commonEntries), [commonEntries])
   // The word families that go with the list — each root's counted forms with
@@ -638,7 +656,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
         word: c.word,
         meaning: c.meaning,
         isNew: false,
-        roman: c.roman,
+        roman: romanFor(c.word, c.roman),
         emoji: c.emoji,
       })
     }
@@ -652,7 +670,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
         word: g.word,
         meaning: g.meaning,
         isNew: !isName && isNewWord(key),
-        roman: g.roman,
+        roman: romanFor(g.word, g.roman?.trim() || card?.roman),
         emoji: card?.emoji ?? g.emoji,
         root: g.root,
         rootMeaning: g.rootMeaning,
@@ -662,7 +680,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     }
     return map
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cards, cardByKey, story, deckKeys, resolveDeckKey, nameKeys])
+  }, [cards, cardByKey, story, deckKeys, resolveDeckKey, nameKeys, romanFor])
 
   // New words past the common-words list — neither the word nor its root
   // among the 4,000 commonest — are coloured apart (see `StoryColors.rare`):
@@ -1908,20 +1926,13 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     void recordWordTap(deckId, key)
 
     const si = layout.wordToSentence[wordIdx]
-    const ti = si != null ? layout.rows[si]?.findIndex((t) => t.wordIdx === wordIdx) : -1
     const sentence = si != null ? sentences[si]?.trim() : undefined
-    const span = {
-      sentence,
-      sentenceIdx: si,
-      startTok: ti != null && ti >= 0 ? ti : undefined,
-      endTok: ti != null && ti >= 0 ? ti : undefined,
-    }
 
     const def = defs.get(key)
     if (def) {
       // Exact glossary/deck entry — its own meaning is authoritative. Trust the
       // bank (surface or root) over the model's isNew flag for the "new" pill.
-      setSelected({ ...def, isNew: !deckKey, ...span })
+      setSelected({ ...def, isNew: !deckKey, sentence })
       return
     }
     if (rootCard) {
@@ -1933,61 +1944,13 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
         isNew: false,
         root: rootCard.word,
         rootInDeck: true,
-        roman: rootCard.roman,
+        roman: romanFor(display, rootCard.roman),
         emoji: rootCard.emoji,
-        ...span,
+        sentence,
       })
       return
     }
-    setSelected({ word: display, meaning: '', isNew: true, loading: true, ...span })
-    void lookupMissing(display, key, sentence)
-  }
-
-  function expandSelected(dir: 'left' | 'right') {
-    if (!selected || selected.sentenceIdx == null || selected.startTok == null || selected.endTok == null) return
-    const si = selected.sentenceIdx
-    const rowTokens = layout.rows[si]
-    if (!rowTokens) return
-    let nextStart = selected.startTok
-    let nextEnd = selected.endTok
-    if (dir === 'left') {
-      let found: number | null = null
-      for (let k = selected.startTok - 1; k >= 0; k--) {
-        if (rowTokens[k].wordIdx >= 0 && definable(defKey(rowTokens[k].tok))) {
-          found = k
-          break
-        }
-      }
-      if (found == null) return
-      nextStart = found
-    } else {
-      let found: number | null = null
-      for (let k = selected.endTok + 1; k < rowTokens.length; k++) {
-        if (rowTokens[k].wordIdx >= 0 && definable(defKey(rowTokens[k].tok))) {
-          found = k
-          break
-        }
-      }
-      if (found == null) return
-      nextEnd = found
-    }
-    const rawPhrase = rowTokens
-      .slice(nextStart, nextEnd + 1)
-      .map((t) => t.tok)
-      .join('')
-      .trim()
-    const display = rawPhrase.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
-    const key = defKey(display)
-    if (!key) return
-    const sentence = sentences[si]?.trim()
-    const span = { sentence, sentenceIdx: si, startTok: nextStart, endTok: nextEnd }
-    const deckKey = resolveDeckKey(key)
-    const def = defs.get(key)
-    if (def) {
-      setSelected({ ...def, word: display, isNew: !deckKey, ...span })
-      return
-    }
-    setSelected({ word: display, meaning: '', isNew: true, loading: true, ...span })
+    setSelected({ word: display, meaning: '', isNew: true, loading: true, sentence })
     void lookupMissing(display, key, sentence)
   }
 
@@ -2059,11 +2022,9 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
         sel?.loading && defKey(sel.word) === key
           ? {
               ...entry,
+              roman: romanFor(entry.word, entry.roman),
               isNew: true,
               sentence: sel.sentence,
-              sentenceIdx: sel.sentenceIdx,
-              startTok: sel.startTok,
-              endTok: sel.endTok,
             }
           : sel,
       )
@@ -2293,8 +2254,8 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
   }
 
   // Ruby romanization: available when the glossary carries romanizations
-  // (non-Latin scripts only); shown per the storyRoman setting.
-  const hasRoman = (story?.glossary ?? []).some((g) => g.roman)
+  // or for Chinese (where offline pinyin covers every word); shown per storyRoman.
+  const hasRoman = langCode === 'zh' || (story?.glossary ?? []).some((g) => g.roman)
   const romanMode = settings.storyRoman
   /** A gloss short enough to sit above a word: the first sense only, and
    *  cut before it becomes a caption. */
@@ -2346,6 +2307,9 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
       })()
     : undefined
   const selectedInDeck = !!selectedCard
+  const selectedRoman = selected
+    ? romanFor(selected.word, selected.roman || selectedCard?.roman)
+    : undefined
   // What the stories say about the tapped word: how many the reader has met
   // it in before this one. Names are left out — meeting "Rina" five times is
   // not vocabulary.
@@ -3790,7 +3754,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                           const emoji = showEmoji && (isNew || inStudy) ? emojiFor(key) : undefined
                           const roman =
                             romanMode === 'all' || (romanMode === 'new' && isNew)
-                              ? defs.get(key)?.roman
+                              ? romanFor(t.tok, defs.get(key)?.roman)
                               : undefined
                           const gloss =
                             glossMode === 'all' && (isNew || inStudy)
@@ -4041,40 +4005,43 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
             <div className="story-new-words">
               <div className="eyebrow">New words in this story</div>
               <div className="chip-list">
-                {newWords.map((w) => (
-                  <span key={w.word} className="chip">
-                    {w.emoji && <span className="chip-emoji">{w.emoji}</span>}
-                    {w.word}
-                    {w.roman && <span className="chip-roman">{w.roman}</span>}
-                    <em>{w.meaning}</em>
-                    {deckKeys.has(defKey(w.word)) ? (
-                      <b className="chip-added">✓</b>
-                    ) : (
-                      <button
-                        className="add-word"
-                        title={`Add “${w.word}” to the deck`}
-                        onClick={() => {
-                          const idx = firstAt.get(defKey(w.word))
-                          const si = idx != null ? layout.wordToSentence[idx] : undefined
-                          const ex = si != null ? sentences[si]?.trim() : undefined
-                          const exTr = ex ? story.sentenceNotes?.[ex]?.translation : undefined
-                          void addWord(w.word, w.meaning, 'inStudy', w.roman, w.emoji, ex, exTr)
-                        }}
-                      >
-                        +
-                      </button>
-                    )}
-                    {!deckKeys.has(defKey(w.word)) && (
-                      <button
-                        className="add-word ignore"
-                        title={`Ignore “${w.word}” — not vocabulary, just stop flagging it as new`}
-                        onClick={() => addWord(w.word, w.meaning, 'ignored', w.roman, w.emoji)}
-                      >
-                        ⊘
-                      </button>
-                    )}
-                  </span>
-                ))}
+                {newWords.map((w) => {
+                  const chipRoman = romanFor(w.word, w.roman)
+                  return (
+                    <span key={w.word} className="chip">
+                      {w.emoji && <span className="chip-emoji">{w.emoji}</span>}
+                      {w.word}
+                      {chipRoman && <span className="chip-roman">{chipRoman}</span>}
+                      <em>{w.meaning}</em>
+                      {deckKeys.has(defKey(w.word)) ? (
+                        <b className="chip-added">✓</b>
+                      ) : (
+                        <button
+                          className="add-word"
+                          title={`Add “${w.word}” to the deck`}
+                          onClick={() => {
+                            const idx = firstAt.get(defKey(w.word))
+                            const si = idx != null ? layout.wordToSentence[idx] : undefined
+                            const ex = si != null ? sentences[si]?.trim() : undefined
+                            const exTr = ex ? story.sentenceNotes?.[ex]?.translation : undefined
+                            void addWord(w.word, w.meaning, 'inStudy', chipRoman, w.emoji, ex, exTr)
+                          }}
+                        >
+                          +
+                        </button>
+                      )}
+                      {!deckKeys.has(defKey(w.word)) && (
+                        <button
+                          className="add-word ignore"
+                          title={`Ignore “${w.word}” — not vocabulary, just stop flagging it as new`}
+                          onClick={() => addWord(w.word, w.meaning, 'ignored', chipRoman, w.emoji)}
+                        >
+                          ⊘
+                        </button>
+                      )}
+                    </span>
+                  )
+                })}
               </div>
             </div>
           )}
@@ -4235,7 +4202,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                           selected.word,
                           selected.meaning,
                           s.key,
-                          selected.roman,
+                          selectedRoman,
                           selected.emoji,
                           selected.sentence,
                           selectedSentenceNote?.translation,
@@ -4293,51 +4260,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                 </span>
               )}
             </div>
-            {(selected.roman || selectedCard?.roman) && (
-              <div className="word-sheet-roman">{selected.roman ?? selectedCard?.roman}</div>
-            )}
-            {selected.sentenceIdx != null &&
-              selected.startTok != null &&
-              selected.endTok != null &&
-              (() => {
-                const rowTokens = layout.rows[selected.sentenceIdx] ?? []
-                let hasLeft = false
-                for (let k = selected.startTok - 1; k >= 0; k--) {
-                  if (rowTokens[k].wordIdx >= 0 && definable(defKey(rowTokens[k].tok))) {
-                    hasLeft = true
-                    break
-                  }
-                }
-                let hasRight = false
-                for (let k = selected.endTok + 1; k < rowTokens.length; k++) {
-                  if (rowTokens[k].wordIdx >= 0 && definable(defKey(rowTokens[k].tok))) {
-                    hasRight = true
-                    break
-                  }
-                }
-                if (!hasLeft && !hasRight) return null
-                return (
-                  <div className="word-sheet-expand">
-                    <span>Expand phrase</span>
-                    <button
-                      type="button"
-                      className="btn small ghost"
-                      disabled={!hasLeft}
-                      onClick={() => expandSelected('left')}
-                    >
-                      ← word
-                    </button>
-                    <button
-                      type="button"
-                      className="btn small ghost"
-                      disabled={!hasRight}
-                      onClick={() => expandSelected('right')}
-                    >
-                      word →
-                    </button>
-                  </div>
-                )
-              })()}
+            {selectedRoman && <div className="word-sheet-roman">{selectedRoman}</div>}
             <div className="word-sheet-meaning">
               {selected.loading
                 ? 'Looking it up…'
@@ -4391,7 +4314,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                     <button
                       className="btn small"
                       disabled={mnemonicBusy === selectedKey}
-                      onClick={() => makeMnemonic(selected.word, selected.meaning, selected.roman)}
+                      onClick={() => makeMnemonic(selected.word, selected.meaning, selectedRoman)}
                     >
                       {mnemonicBusy === selectedKey ? 'Thinking…' : '💡 Make me a mnemonic'}
                     </button>
@@ -4501,7 +4424,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                           selected.word,
                           selected.meaning,
                           'inStudy',
-                          selected.roman,
+                          selectedRoman,
                           selected.emoji,
                           selected.sentence,
                           selectedSentenceNote?.translation,
@@ -4519,7 +4442,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                           selected.word,
                           selected.meaning,
                           'known',
-                          selected.roman,
+                          selectedRoman,
                           selected.emoji,
                           selected.sentence,
                           selectedSentenceNote?.translation,
@@ -4537,7 +4460,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                           selected.word,
                           selected.meaning,
                           'ignored',
-                          selected.roman,
+                          selectedRoman,
                           selected.emoji,
                           selected.sentence,
                           selectedSentenceNote?.translation,

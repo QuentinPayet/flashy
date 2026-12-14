@@ -17,6 +17,7 @@
     "dexie": "^4.4.4",
     "dexie-react-hooks": "^4.4.0",
     "papaparse": "^5.5.4",
+    "pinyin-pro": "^3.29.5",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
     "ts-fsrs": "^5.4.1",

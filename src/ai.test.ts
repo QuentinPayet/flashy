@@ -19,6 +19,11 @@ import {
   clipWords,
   splitForGlossary,
   swappedWords,
+  requiresRoman,
+  cardsSchemaFor,
+  glossarySchemaFor,
+  defineSchemaFor,
+  defineManySchemaFor,
 } from './ai'
 import { countWords } from './text'
 
@@ -369,5 +374,28 @@ describe('buildDialogueBrief', () => {
     expect(everyday).toContain('Receptionist: …')
     expect(everyday).not.toContain(ZH_SPOKEN_RULES[0])
     expect(native).toContain('Unfiltered native')
+  })
+})
+
+describe('romanization schema requirements', () => {
+  it('identifies non-Latin languages that require romanization', () => {
+    expect(requiresRoman('Chinese')).toBe(true)
+    expect(requiresRoman('Mandarin')).toBe(true)
+    expect(requiresRoman('Japanese')).toBe(true)
+    expect(requiresRoman('Korean')).toBe(true)
+    expect(requiresRoman('Indonesian')).toBe(false)
+    expect(requiresRoman('Spanish')).toBe(false)
+  })
+
+  it('requires roman in zh schemas and omits it from required in id schemas', () => {
+    expect(glossarySchemaFor('Chinese').properties.glossary.items.required).toContain('roman')
+    expect(defineSchemaFor('Chinese').required).toContain('roman')
+    expect(defineManySchemaFor('Chinese').properties.items.items.required).toContain('roman')
+    expect(cardsSchemaFor('Chinese').properties.cards.items.required).toContain('roman')
+
+    expect(glossarySchemaFor('Indonesian').properties.glossary.items.required).not.toContain('roman')
+    expect(defineSchemaFor('Indonesian').required).not.toContain('roman')
+    expect(defineManySchemaFor('Indonesian').properties.items.items.required).not.toContain('roman')
+    expect(cardsSchemaFor('Indonesian').properties.cards.items.required).not.toContain('roman')
   })
 })
