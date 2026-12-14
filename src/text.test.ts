@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { countWords, defKey, splitSentences, tokenizeWords } from './text'
+import { buildLexicon, countWords, defKey, nameTokens, splitSentences, tokenizeWords } from './text'
 
 describe('defKey', () => {
   it('lowercases and strips surrounding punctuation', () => {
@@ -29,6 +29,74 @@ describe('tokenizeWords', () => {
   it('round-trips a spaceless script exactly', () => {
     const text = 'ผมชอบกินข้าว'
     expect(tokenizeWords(text, 'th').join('')).toBe(text)
+  })
+
+  it('round-trips Chinese dialogue text with lexicon segmentation', () => {
+    const text =
+      '小陈：服务员，你好！怎么老显示网络开小差啊？不好意思，小程序的基站有点卡，折腾了。'
+    const lex = buildLexicon({
+      names: ['小陈'],
+      glossary: ['开小差', '小程序', '基站', '折腾', '有点'],
+      deck: ['服务员', '你好', '怎么', '显示', '网络', '不好意思'],
+    })
+    const tokens = tokenizeWords(text, 'zh', lex)
+    expect(tokens.join('')).toBe(text)
+    expect(tokens).toContain('小陈')
+    expect(tokens).toContain('服务员')
+    expect(tokens).toContain('开小差')
+    expect(tokens).toContain('小程序')
+    expect(tokens).toContain('基站')
+    expect(tokens).toContain('折腾')
+  })
+
+  it('keeps multi-character deck words intact despite spurious 1-char glossary entries', () => {
+    const text = '服务员怎么现在才来显示网络不好意思'
+    const lex = buildLexicon({
+      glossary: ['服', '务', '员', '怎', '么'],
+      deck: ['服务员', '怎么', '现在', '显示', '网络', '不好意思'],
+    })
+    const tokens = tokenizeWords(text, 'zh', lex)
+    expect(tokens.join('')).toBe(text)
+    expect(tokens).toEqual(['服务员', '怎么', '现在', '才', '来', '显示', '网络', '不好意思'])
+  })
+
+  it('keeps multi-character glossary compounds intact over single-char deck words', () => {
+    const text = '手机扫码取号小程序开小差基站折腾'
+    const lex = buildLexicon({
+      glossary: ['扫码', '取号', '小程序', '开小差', '基站', '折腾'],
+      deck: ['扫', '码', '取', '号', '小', '程序', '开', '差', '基', '站'],
+    })
+    const tokens = tokenizeWords(text, 'zh', lex)
+    expect(tokens.join('')).toBe(text)
+    expect(tokens).toEqual(['手机', '扫码', '取号', '小程序', '开小差', '基站', '折腾'])
+  })
+
+  it('keeps mixed ASCII and Hanzi terms intact', () => {
+    const text = '我花了100块连WiFi密码和B超报告'
+    const lex = buildLexicon({
+      glossary: ['100块', 'WiFi密码', 'B超'],
+      deck: ['我', '花', '了', '连', '和', '报告'],
+    })
+    const tokens = tokenizeWords(text, 'zh', lex)
+    expect(tokens.join('')).toBe(text)
+    expect(tokens).toContain('100块')
+    expect(tokens).toContain('WiFi密码')
+    expect(tokens).toContain('B超')
+  })
+})
+
+describe('nameTokens', () => {
+  it('keeps spaceless names whole without splitting single characters', () => {
+    const names = nameTokens(['小陈'], 'zh')
+    expect(names.has('小陈')).toBe(true)
+    expect(names.has('小')).toBe(false)
+    expect(names.has('陈')).toBe(false)
+  })
+
+  it('splits spaced multi-word names into parts', () => {
+    const names = nameTokens(['Budi Santoso'], 'id')
+    expect(names.has('budi')).toBe(true)
+    expect(names.has('santoso')).toBe(true)
   })
 })
 

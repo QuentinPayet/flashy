@@ -8,7 +8,7 @@
 
 import type { Card, SavedStory } from './db'
 import { rootCandidates } from './lemma'
-import { defKey, splitSentences, tokenizeWords } from './text'
+import { buildLexicon, defKey, splitSentences, tokenizeWords } from './text'
 
 export interface MissingWord {
   /** Surface form as it appears in the story, punctuation stripped. */
@@ -38,10 +38,19 @@ export function missingDefinitions(
   const deckKeys = new Set(covered)
   for (const g of story.glossary ?? []) covered.add(defKey(g.word))
 
+  const lexicon =
+    langCode === 'zh'
+      ? buildLexicon({
+          names: story.characterNames,
+          glossary: (story.glossary ?? []).map((g) => g.word),
+          deck: cards.map((c) => c.word),
+        })
+      : undefined
+
   const out: MissingWord[] = []
   const seen = new Set<string>()
   for (const sentence of splitSentences(story.story, langCode)) {
-    for (const token of tokenizeWords(sentence, langCode)) {
+    for (const token of tokenizeWords(sentence, langCode, lexicon)) {
       const key = defKey(token)
       if (!key || seen.has(key) || !definable(key)) continue
       seen.add(key)

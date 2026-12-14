@@ -2,7 +2,7 @@ import type { Card, ReadingLog, Review, SavedStory } from '../../db'
 import { definable } from '../../glossary'
 import { rootCandidates } from '../../lemma'
 import { langCodeFor } from '../../speech'
-import { defKey, tokenizeWords } from '../../text'
+import { buildLexicon, defKey, nameTokens, tokenizeWords } from '../../text'
 import { nextDay, normalizeDay, startOfDay } from '../../time'
 
 /** The first day the reading clock counted only active reading (see
@@ -110,13 +110,19 @@ export function newPer100(
   ignored: Set<string>,
   langCode: string | null,
 ): number | null {
-  const names = new Set(
-    (story.characterNames ?? []).flatMap((n) => tokenizeWords(n, langCode).map(defKey)),
-  )
+  const names = nameTokens(story.characterNames, langCode)
+  const lexicon =
+    langCode === 'zh'
+      ? buildLexicon({
+          names: story.characterNames,
+          glossary: (story.glossary ?? []).map((g) => g.word),
+          deck: [...addedAt.keys(), ...ignored],
+        })
+      : undefined
   const cache = new Map<string, 'own' | 'new' | 'skip'>()
   let total = 0
   let fresh = 0
-  for (const tok of tokenizeWords(story.story, langCode)) {
+  for (const tok of tokenizeWords(story.story, langCode, lexicon)) {
     const key = defKey(tok)
     let kind = cache.get(key)
     if (kind === undefined) {

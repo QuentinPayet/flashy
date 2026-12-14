@@ -884,6 +884,9 @@ async function glossaryFor(opts: {
         : `Below is a finished story in ${deck.language}, written for a language learner who reads it by tapping words for their meanings. Build the lookup glossary for it.`,
       `Text:\n${chunk}`,
       `List EVERY distinct word that appears in the text above — content words AND function words (pronouns, prepositions, particles, connectives, numbers, everything), including character names. Use the exact surface form used in the text (keep inflected, conjugated and affixed forms as they appear; do not reduce them to dictionary form). Give each a concise English meaning matching the sense it carries in that sentence, not its most common sense in isolation.`,
+      langCode === 'zh'
+        ? `CHINESE WORD BOUNDARIES — Segment into natural multi-character words and spoken expressions (e.g. 服务员, 不好意思, 小程序, 开小差, 扫码, 取号, 折腾, 基站, 怎么样). NEVER split a multi-character word into individual characters (do NOT list 服 and 务 separately when the text says 服务员). Include a single-character entry ONLY when that character genuinely stands alone as its own word in the sentence (e.g. 我, 的, 了, 啊, 很, 卡).`
+        : '',
       `The reader must be able to look up any single word of the text and find it here. Do not skip words that seem obvious, and do not add words that do not appear in the text.`,
       bankWords.length > 0
         ? `The learner's word bank: ${bankWords.join(', ')}. Set isNew=true only for content words (nouns, verbs, adjectives, adverbs) outside this bank. Function words are never isNew, and neither are personal names${story.characterNames?.length ? ` (${story.characterNames.join(', ')})` : ''}.`

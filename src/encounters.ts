@@ -15,7 +15,7 @@
  *  `fadeLevel` combines the two: encounters since the last tap. */
 
 import type { SavedStory } from './db'
-import { defKey, tokenizeWords } from './text'
+import { buildLexicon, defKey, tokenizeWords } from './text'
 
 /** What the stories say about one word. */
 export interface Encounter {
@@ -37,20 +37,31 @@ export interface Encounter {
  *  reader's layout numbers them, so the index is comparable with `wordsRead`.
  *  Cached by story, since a live query hands back fresh objects for the same
  *  story every few seconds while reading. */
-const firstIndexCache = new Map<number, { text: string; index: Map<string, [number, string]> }>()
+const firstIndexCache = new Map<
+  number,
+  { text: string; glossaryLen: number; index: Map<string, [number, string]> }
+>()
 
 function firstIndexByKey(story: SavedStory, langCode: string | null): Map<string, [number, string]> {
+  const glossaryLen = story.glossary?.length ?? 0
   const hit = firstIndexCache.get(story.id)
-  if (hit && hit.text === story.story) return hit.index
+  if (hit && hit.text === story.story && hit.glossaryLen === glossaryLen) return hit.index
+  const lexicon =
+    langCode === 'zh'
+      ? buildLexicon({
+          names: story.characterNames,
+          glossary: (story.glossary ?? []).map((g) => g.word),
+        })
+      : undefined
   const index = new Map<string, [number, string]>()
   let w = -1
-  for (const tok of tokenizeWords(story.story, langCode)) {
+  for (const tok of tokenizeWords(story.story, langCode, lexicon)) {
     const key = defKey(tok)
     if (!key) continue
     w++
     if (!index.has(key)) index.set(key, [w, tok.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')])
   }
-  firstIndexCache.set(story.id, { text: story.story, index })
+  firstIndexCache.set(story.id, { text: story.story, glossaryLen, index })
   return index
 }
 

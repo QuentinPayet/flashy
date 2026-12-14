@@ -88,7 +88,7 @@ import { Icon } from './Icon'
 import { PromptPreview, type PromptPreviewData } from './PromptPreview'
 import { familyStems, rootCandidates } from '../lemma'
 import { familySections, listFamily, type FamilyList, type FamilyStatus } from '../family'
-import { defKey, splitSentences, tokenizeWords, countWords } from '../text'
+import { buildLexicon, defKey, nameTokens, splitSentences, tokenizeWords, countWords } from '../text'
 import { storyColorVars } from '../storyColors'
 import { explainAffixes } from '../affixes'
 import { useSettings, saveSettings } from '../useSettings'
@@ -591,18 +591,24 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     return deckKey ? cardByKey.get(deckKey)?.emoji : undefined
   }
 
-  // Character names (every word of multi-word names) — rendered in their own
-  // colour and kept out of the new-word highlighting and chips.
-  const nameKeys = useMemo(() => {
-    const set = new Set<string>()
-    for (const name of story?.characterNames ?? []) {
-      for (const part of tokenizeWords(name, langCode)) {
-        const k = defKey(part)
-        if (k) set.add(k)
-      }
-    }
-    return set
-  }, [story?.characterNames, langCode])
+  // Character names — kept whole for spaceless scripts ("小陈" never splits
+  // into "小" + "陈") and tokenized per word for spaced scripts.
+  const nameKeys = useMemo(
+    () => nameTokens(story?.characterNames, langCode),
+    [story?.characterNames, langCode],
+  )
+
+  const storyLexicon = useMemo(
+    () =>
+      langCode === 'zh'
+        ? buildLexicon({
+            names: story?.characterNames,
+            glossary: (story?.glossary ?? []).map((g) => g.word),
+            deck: (cards ?? []).map((c) => c.word),
+          })
+        : undefined,
+    [langCode, story?.characterNames, story?.glossary, cards],
+  )
 
   // Tap-to-define lookup: glossary from the model, plus the word bank as fallback.
   const defs = useMemo(() => {
@@ -671,7 +677,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     const QUOTE = /["“”„‟«»]/g
     const wordToSentence: number[] = []
     const rows = sentences.map((s, si) =>
-      tokenizeWords(s, langCode).map((tok) => {
+      tokenizeWords(s, langCode, storyLexicon).map((tok) => {
         const before = inQuote
         const marks = tok.match(QUOTE)
         if (marks) for (let k = 0; k < marks.length; k++) inQuote = !inQuote
@@ -683,7 +689,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
       }),
     )
     return { rows, wordToSentence, wordCount: w + 1 }
-  }, [sentences, langCode])
+  }, [sentences, langCode, storyLexicon])
 
   // The first appearance of each word in the story, by word index — where the
   // micro-gloss goes. Only the FIRST: the first meeting is the one worth
@@ -897,11 +903,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     const allStats = encounterStats(savedStories ?? [], langCode)
     const allNames = new Set<string>()
     for (const s of savedStories ?? [])
-      for (const name of s.characterNames ?? [])
-        for (const part of tokenizeWords(name, langCode)) {
-          const k = defKey(part)
-          if (k) allNames.add(k)
-        }
+      for (const k of nameTokens(s.characterNames, langCode)) allNames.add(k)
     const contentKeys = new Set<string>()
     for (const s of savedStories ?? [])
       for (const g of s.glossary ?? []) if (g.isNew) contentKeys.add(defKey(g.word))
