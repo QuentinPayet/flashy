@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { updateAppBadge } from './badge'
 import { checkAuth } from './auth'
 import { liveQuery } from 'dexie'
-import { db, recordDailySnapshot } from './db'
+import { db, recordDailySnapshot, type StoryKind } from './db'
 import { useSettings } from './useSettings'
 import { dailySheetSave } from './sheets'
 import { watchAutoKnown } from './autoKnown'
@@ -132,6 +132,12 @@ function initialRoute(): Route {
 
 export default function App() {
   const [route, setRoute] = useState<Route>(initialRoute)
+  const [storyDraft, setStoryDraft] = useState<{
+    deckId: number
+    kind: StoryKind
+    topic?: string
+    targetWords?: string[]
+  } | null>(null)
   const [drillIds, setDrillIds] = useState<number[]>(loadDrillIds)
   const [authed, setAuthed] = useState<boolean | null>(null)
   const settings = useSettings()
@@ -318,6 +324,10 @@ export default function App() {
             onStudySrs={() => setRoute({ name: 'study-srs', deckId: route.deckId })}
             onStudyFlip={() => setRoute({ name: 'study-flip', deckId: route.deckId })}
             onStory={() => setRoute({ name: 'story', deckId: route.deckId })}
+            onOpenDialogue={(topic, targetWords) => {
+              setStoryDraft({ deckId: route.deckId, kind: 'dialogue', topic, targetWords })
+              setRoute({ name: 'story', deckId: route.deckId })
+            }}
             onOpenStory={(deckId, storyId) => setRoute({ name: 'story', deckId, storyId })}
             onListen={() => setRoute({ name: 'listen', deckId: route.deckId })}
             onTranslate={() => setRoute({ name: 'translate', deckId: route.deckId })}
@@ -341,6 +351,8 @@ export default function App() {
           <StoryPage
             deckId={route.deckId}
             initialStoryId={route.storyId}
+            initialDraft={storyDraft && storyDraft.deckId === route.deckId ? storyDraft : undefined}
+            onDraftConsumed={() => setStoryDraft(null)}
             onExit={() => setRoute({ name: 'deck', deckId: route.deckId })}
           />
         </div>

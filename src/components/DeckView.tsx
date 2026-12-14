@@ -19,6 +19,7 @@ interface Props {
   onStudySrs: () => void
   onStudyFlip: () => void
   onStory: () => void
+  onOpenDialogue: (topic?: string, targetWords?: string[]) => void
   /** Jump straight into a saved story (the "continue reading" shortcut). */
   onOpenStory: (deckId: number, storyId: number) => void
   onListen: () => void
@@ -49,6 +50,7 @@ export function DeckView({
   onStudySrs,
   onStudyFlip,
   onStory,
+  onOpenDialogue,
   onOpenStory,
   onListen,
   onTranslate,
@@ -317,7 +319,14 @@ export function DeckView({
         <button className="btn" onClick={() => setGenerating(true)}>
           ✦ Suggest
         </button>
-        <button className="btn" onClick={onStory} disabled={cards.length === 0}>
+        <button
+          className="btn"
+          title="Write a realistic spoken dialogue for a real-life situation"
+          onClick={() => onOpenDialogue()}
+        >
+          ✦ Dialogue
+        </button>
+        <button className="btn" onClick={onStory}>
           ✦ Story
         </button>
         <button
@@ -556,7 +565,16 @@ export function DeckView({
       {exporting && (
         <ExportCards deck={deck} cards={cards} onClose={() => setExporting(false)} />
       )}
-      {generating && <GenerateCards deck={deck} onClose={() => setGenerating(false)} />}
+      {generating && (
+        <GenerateCards
+          deck={deck}
+          onClose={() => setGenerating(false)}
+          onMakeDialogue={({ topic, targetWords }) => {
+            setGenerating(false)
+            onOpenDialogue(topic, targetWords)
+          }}
+        />
+      )}
 
       {editingDeck && (
         <div className="overlay" onClick={() => setEditingDeck(false)}>

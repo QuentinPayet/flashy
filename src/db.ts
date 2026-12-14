@@ -247,9 +247,10 @@ export interface ScenePlan {
   setupsTouched?: { id: string; action: 'plant' | 'payoff'; how: string }[]
 }
 
-/** What a thread is: an invented story, or a real topic explained in parts.
- *  Missing on rows saved before Learn existed, which are all stories. */
-export type StoryKind = 'story' | 'learn'
+/** What a thread is: an invented story, a real topic explained in parts, or a
+ *  situation-based spoken dialogue. Missing on rows saved before Learn existed,
+ *  which are all stories. */
+export type StoryKind = 'story' | 'learn' | 'dialogue'
 
 /** How the people in a thread talk. Standard is the plain spoken language a
  *  textbook teaches; casual is how people actually talk to each other day to

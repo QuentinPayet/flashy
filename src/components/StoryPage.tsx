@@ -39,7 +39,9 @@ import {
   generateMnemonic,
   generateFamily,
   writeLearnDraft,
+  writeDialogueDraft,
   buildLearnBrief,
+  buildDialogueBrief,
   createTrace,
   unsuitableForStory,
   annotateStory,
@@ -47,9 +49,11 @@ import {
   ApiError,
   VOCAB_BANDS,
   DEFAULT_VOCAB_LEVEL,
+  DIALOGUE_LEVELS,
   bandFor,
   bandOf,
   FREQ_BANDS,
+  type DialogueLevel,
   type LearnDraftOpts,
   type StoryStep,
   type VocabLevel,
@@ -138,10 +142,19 @@ const DEFINE_BATCH = 40
 
 const CHAPTER_PRESETS = [1, 5, 10, 15] as const
 
+export interface InitialStoryDraft {
+  kind: StoryKind
+  topic?: string
+  targetWords?: string[]
+}
+
 interface Props {
   deckId: number
   /** Deep link: open this saved story (at its reading marker) on mount. */
   initialStoryId?: number
+  /** Pre-filled creation form seed (e.g. from "Suggest cards" → "Read dialogue"). */
+  initialDraft?: InitialStoryDraft
+  onDraftConsumed?: () => void
   onExit: () => void
 }
 
@@ -179,12 +192,16 @@ function planTitle(line: string): string {
   return i > 0 && i < 60 ? line.slice(0, i).trim() : line
 }
 
-export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
+export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsumed, onExit }: Props) {
   const [topic, setTopic] = useState('')
-  // Invent a story, or explain a real topic (see `StoryKind`). Only picked for
-  // a new thread; a continuation is whatever its thread is.
+  // Invent a story, explain a real topic, or write a situation dialogue (see `StoryKind`).
+  // Only picked for a new thread; a continuation is whatever its thread is.
   const [kind, setKind] = useState<StoryKind>('story')
   const [vocabLevel, setVocabLevel] = useState<VocabLevel>(DEFAULT_VOCAB_LEVEL)
+  const [dialogueLevel, setDialogueLevel] = useState<DialogueLevel>('colloquial')
+  const [dialogueLength, setDialogueLength] = useState(400)
+  const [dialogueWords, setDialogueWords] = useState<string[]>([])
+  const [dialogueWordInput, setDialogueWordInput] = useState('')
   // 'all' — draw on every word in the deck; 'learning' — only words not yet
   // marked known (the ones you haven't learnt yet).
   const [loading, setLoading] = useState(false)
@@ -822,6 +839,21 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialStoryId, savedStories, cards])
 
+  useEffect(() => {
+    if (!initialDraft) return
+    setStory(null)
+    setContinuing(null)
+    setPitchBlueprint(null)
+    setError('')
+    setSteps([])
+    setKind(initialDraft.kind)
+    setTopic(initialDraft.topic ?? '')
+    setDialogueWords(initialDraft.targetWords ?? [])
+    setDialogueWordInput('')
+    onDraftConsumed?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialDraft])
+
   // Saved stories grouped into threads: each root (or orphan) followed by its
   // continuation parts in reading order. Threads sorted by newest activity.
   const threads = useMemo(() => {
@@ -1022,6 +1054,32 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
           optionalWordsLabel: 'Optional study words handed to prose writer (max 8)',
           prompt,
           note: 'Stage 2 (Pro Director) produces an English scene plan from this prompt. Stage 3 (Flash Writer) renders Chapter 1 from that scene plan.',
+        },
+      })
+      return
+    }
+
+    if (!continuing && kind === 'dialogue') {
+      const prompt = buildDialogueBrief({
+        language: deck!.language,
+        topic: topic.trim(),
+        lengthWords: dialogueLength,
+        level: dialogueLevel,
+        targetWords: dialogueWords,
+      })
+      const lvl = DIALOGUE_LEVELS.find((l) => l.id === dialogueLevel) ?? DIALOGUE_LEVELS[1]
+      setPreview({
+        data: {
+          title: 'Dialogue prompt preview',
+          facts: [
+            ['Kind', 'Situation dialogue'],
+            ['Level', langCode === 'zh' ? lvl.zhLabel : lvl.label],
+            ['Length asked for', `about ${dialogueLength.toLocaleString()} words`],
+          ],
+          optionalWords: dialogueWords,
+          optionalWordsLabel: 'Target words to weave in',
+          prompt,
+          note: 'Written in a single creative pass so natural spoken 口语 and domain terms are kept intact, then translated and glossed in the background.',
         },
       })
       return
@@ -1313,6 +1371,56 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
         })
         return
       }
+    } else if (kind === 'dialogue') {
+      setLoading(true)
+      setSteps([])
+      setError('')
+      try {
+        let id: number | null = null
+        const createdAt = Date.now()
+        const trimmedTopic = topic.trim()
+        const focus = dialogueWords.length > 0 ? [...dialogueWords] : undefined
+        const base = () => ({
+          deckId,
+          translation: '',
+          glossary: [],
+          summary: '',
+          focusWords: focus,
+          topic: trimmedTopic || undefined,
+          kind: 'dialogue' as const,
+          register: 'casual' as const,
+          createdAt,
+        })
+        const prose = await writeDialogueDraft({
+          deck: deck!,
+          topic: trimmedTopic,
+          lengthWords: dialogueLength,
+          level: dialogueLevel,
+          targetWords: dialogueWords,
+          onDraft: async (first) => {
+            id = await db.stories.add({ ...base(), title: first.title, story: first.story })
+          },
+          onProgress: setSteps,
+        })
+        const record: Omit<SavedStory, 'id'> = {
+          ...base(),
+          title: prose.title,
+          story: prose.story,
+          characterNames: prose.characterNames,
+          bible: prose.bible,
+        }
+        if (id === null) id = await db.stories.add(record)
+        else await db.stories.update(id, record)
+        setDialogueWords([])
+        setDialogueWordInput('')
+        openStory({ ...record, id })
+        window.scrollTo({ top: 0 })
+      } catch (e) {
+        handleGenerationError(e)
+      } finally {
+        setLoading(false)
+      }
+      return
     } else if (kind === 'story') {
       if (pitchBlueprint) {
         await runNovelChapter({
@@ -1816,6 +1924,49 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
     return !rootCandidates(defKey(g.word), langCode).some((c) => baselineKeys.has(c))
   })
 
+  // Distinct highlighted new words still remaining in the open text, so the
+  // reader can mark all remaining basic words as known in one tap.
+  const remainingNew = (() => {
+    const seen = new Set<string>()
+    const out: { key: string; word: string }[] = []
+    for (const row of layout.rows) {
+      for (const t of row) {
+        if (t.wordIdx < 0) continue
+        const key = defKey(t.tok)
+        if (!key || seen.has(key) || !definable(key) || nameKeys.has(key)) continue
+        if (!isNewWord(key)) continue
+        seen.add(key)
+        out.push({ key, word: t.tok })
+      }
+    }
+    return out
+  })()
+
+  async function markRemainingKnown() {
+    const toAdd = remainingNew.filter((item) => !deckKeys.has(item.key))
+    if (toAdd.length === 0) return
+    if (
+      !confirm(
+        `Mark ${toAdd.length} remaining highlighted ${toAdd.length === 1 ? 'word' : 'words'} as known? They’ll be added to your deck as known and stop showing as new.`,
+      )
+    )
+      return
+    const rows = toAdd.map(({ key, word }) => {
+      const def = defs.get(key)
+      return {
+        deckId,
+        word: def?.word || word,
+        meaning: def?.meaning || '',
+        example: '',
+        roman: def?.roman || undefined,
+        emoji: def?.emoji || undefined,
+        ...newCardDefaults(),
+        ...statusPatch('known'),
+      }
+    })
+    await db.cards.bulkAdd(rows)
+  }
+
   // Header stats for the open story. Counted from the tokenized layout (so
   // spaceless scripts like Thai count words, not phrases). "new" counts the
   // distinct highlighted words — names excluded — straight from the text, so
@@ -2049,8 +2200,11 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
   const prepForThis = prep && chain[0]?.id === prep.rootId ? prep : null
   const isPreparingThis = !!(prepForThis && !prepForThis.error)
 
-  // A story/novel can be about anything; Learn has to be about something.
-  const canRun = bankSize > 0 && (formKind !== 'learn' || continuing !== null || topic.trim() !== '')
+  // A story/novel needs a bank; Learn needs a bank + topic; Dialogue works even on an empty bank as long as there is a situation.
+  const canRun =
+    formKind === 'dialogue'
+      ? topic.trim() !== ''
+      : bankSize > 0 && (formKind !== 'learn' || continuing !== null || topic.trim() !== '')
 
   const traceList = steps.length > 0 && (
     <ul className="story-trace">
@@ -2147,9 +2301,18 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
   return (
     <>
       <div className={`page-head${story ? ' is-reading' : ''}`}>
-        <h1>Story</h1>
+        <h1>
+          {story
+            ? story.kind === 'dialogue'
+              ? 'Dialogue'
+              : 'Story'
+            : !continuing && kind === 'dialogue'
+              ? 'Dialogue'
+              : 'Story'}
+        </h1>
         <span className="sub">
-          {deck.name} · built from your {bankSize} {bankSize === 1 ? 'word' : 'words'}
+          {deck.name} ·{' '}
+          {bankSize > 0 ? `built from your ${bankSize} ${bankSize === 1 ? 'word' : 'words'}` : 'no cards yet'}
         </span>
         {story === null && todayLine}
       </div>
@@ -2287,6 +2450,14 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                     >
                       Learn
                     </button>
+                    <button
+                      type="button"
+                      className={kind === 'dialogue' ? 'on' : ''}
+                      title="A realistic spoken dialogue for a real-life situation"
+                      onClick={() => setKind('dialogue')}
+                    >
+                      Dialogue
+                    </button>
                   </div>
                 </div>
                 {kind === 'story' && (
@@ -2328,7 +2499,11 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                 )}
                 <div className="field">
                   <label htmlFor="story-topic">
-                    {kind === 'learn' ? 'What do you want to learn about?' : 'Premise / topic (optional)'}
+                    {kind === 'learn'
+                      ? 'What do you want to learn about?'
+                      : kind === 'dialogue'
+                        ? 'Situation / topic'
+                        : 'Premise / topic (optional)'}
                   </label>
                   <input
                     id="story-topic"
@@ -2339,13 +2514,115 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                     placeholder={
                       kind === 'learn'
                         ? 'e.g. the history of Indonesia, how inflation works'
-                        : 'e.g. two siblings inherit their late father’s failing warung in Yogyakarta'
+                        : kind === 'dialogue'
+                          ? langCode === 'zh'
+                            ? 'e.g. going to the hospital for a checkup, negotiating a gym membership'
+                            : 'e.g. negotiating a gym membership, going to a clinic'
+                          : 'e.g. two siblings inherit their late father’s failing warung in Yogyakarta'
                     }
                   />
                 </div>
+                {kind === 'dialogue' && (
+                  <>
+                    <div className="field">
+                      <label htmlFor="dialogue-target-word">Words to weave in (optional)</label>
+                      {dialogueWords.length > 0 && (
+                        <div className="dialogue-target-chips">
+                          {dialogueWords.map((w) => (
+                            <span key={w} className="chip">
+                              {w}
+                              <button
+                                type="button"
+                                title={`Remove ${w}`}
+                                onClick={() =>
+                                  setDialogueWords((prev) => prev.filter((x) => x !== w))
+                                }
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                          <button
+                            type="button"
+                            className="btn ghost small"
+                            onClick={() => setDialogueWords([])}
+                          >
+                            Clear
+                          </button>
+                        </div>
+                      )}
+                      <div className="dialogue-word-add">
+                        <input
+                          id="dialogue-target-word"
+                          value={dialogueWordInput}
+                          onChange={(e) => setDialogueWordInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              const w = dialogueWordInput.trim()
+                              if (w && !dialogueWords.includes(w)) {
+                                setDialogueWords((prev) => [...prev, w])
+                              }
+                              setDialogueWordInput('')
+                            }
+                          }}
+                          placeholder="Add a word or phrase and press Enter…"
+                        />
+                        <button
+                          type="button"
+                          className="btn small"
+                          disabled={!dialogueWordInput.trim()}
+                          onClick={() => {
+                            const w = dialogueWordInput.trim()
+                            if (w && !dialogueWords.includes(w)) {
+                              setDialogueWords((prev) => [...prev, w])
+                            }
+                            setDialogueWordInput('')
+                          }}
+                        >
+                          Add
+                        </button>
+                      </div>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="dialogue-length">
+                        Length · about {dialogueLength.toLocaleString()} words
+                      </label>
+                      <input
+                        id="dialogue-length"
+                        type="range"
+                        min={200}
+                        max={1200}
+                        step={100}
+                        value={dialogueLength}
+                        onChange={(e) => setDialogueLength(Number(e.target.value))}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>Spoken level</label>
+                      <div className="seg-control">
+                        {DIALOGUE_LEVELS.map((l) => (
+                          <button
+                            key={l.id}
+                            type="button"
+                            className={dialogueLevel === l.id ? 'on' : ''}
+                            title={l.hint}
+                            onClick={() => setDialogueLevel(l.id)}
+                          >
+                            {langCode === 'zh' ? l.zhLabel : l.label}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="note">
+                        {(DIALOGUE_LEVELS.find((l) => l.id === dialogueLevel) ?? DIALOGUE_LEVELS[1])
+                          .hint}
+                      </p>
+                    </div>
+                  </>
+                )}
               </>
             )}
-            {!pitchBlueprint && (
+            {!pitchBlueprint && formKind !== 'dialogue' && (
               <>
                 <div className="field">
                   <label htmlFor="story-length">
@@ -2439,9 +2716,11 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                   ? formKind === 'learn'
                     ? `Writes the next part of the series, building on what it has covered.`
                     : `Plans the chapter’s scenes against the story ledger, then writes it in ${deck.language}.`
-                  : formKind === 'learn'
-                    ? `Plans a short series on the topic, then explains the first part in casual, everyday ${deck.language}, weaving in words you're learning.`
-                    : `Designs the full story cast, arcs, and chapter roadmap first, letting you preview the spoiler-free pitch before Chapter 1.`}{' '}
+                  : formKind === 'dialogue'
+                    ? `Writes a realistic spoken dialogue with real-life pushback and hiccups in ${deck.language}.`
+                    : formKind === 'learn'
+                      ? `Plans a short series on the topic, then explains the first part in casual, everyday ${deck.language}, weaving in words you're learning.`
+                      : `Designs the full story cast, arcs, and chapter roadmap first, letting you preview the spoiler-free pitch before Chapter 1.`}{' '}
                 Tap any word while reading for its meaning.
               </p>
             )}
@@ -2494,10 +2773,12 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
               >
                 {loading
                   ? `${steps.find((s) => s.ms == null)?.label ?? 'Starting'}…`
-                  : formKind === 'learn'
-                    ? continuing
-                      ? 'Next part'
-                      : 'Start learning'
+                  : formKind === 'dialogue'
+                    ? '✦ Write dialogue'
+                    : formKind === 'learn'
+                      ? continuing
+                        ? 'Next part'
+                        : 'Start learning'
                     : continuing
                       ? `Write Chapter ${nextChapterNum}`
                       : pitchBlueprint
@@ -2562,7 +2843,9 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                             : `Novel · ${1 + parts.length}/${novel.totalChapters} ch · `
                           : root.kind === 'learn'
                             ? 'Learn · '
-                            : ''}
+                            : root.kind === 'dialogue'
+                              ? 'Dialogue · '
+                              : ''}
                         {novel && novel.totalChapters > 1 ? `Ch 1: ${root.title} · ` : root.topic ? `${root.topic} · ` : ''}
                         {new Date(root.createdAt).toLocaleDateString()} ·{' '}
                         {countWords(root.story, langCode)} words
@@ -2754,7 +3037,14 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                 </details>
               ) : (
                 <p className="story-summary">
-                  <b>{story.kind === 'learn' ? 'In short' : 'The story'}</b> {story.summary}
+                  <b>
+                    {story.kind === 'learn'
+                      ? 'In short'
+                      : story.kind === 'dialogue'
+                        ? 'Scene'
+                        : 'The story'}
+                  </b>{' '}
+                  {story.summary}
                 </p>
               ))}
             {plan && plan.length > 0 && (
@@ -3142,7 +3432,7 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
           )}
           <div
             ref={storyBodyRef}
-            className={`story-body${marking ? ' marking' : ''}`}
+            className={`story-body${marking ? ' marking' : ''}${story.kind === 'dialogue' ? ' is-dialogue' : ''}`}
             style={{ fontSize: `${17 * settings.storyFontScale}px` }}
           >
             {layout.rows.map((tokens, i) => (
@@ -3388,6 +3678,15 @@ export function StoryPage({ deckId, initialStoryId, onExit }: Props) {
                 }}
               >
                 ✦ Continue
+              </button>
+            )}
+            {remainingNew.length > 0 && (
+              <button
+                className="btn ghost small"
+                title="Mark every remaining highlighted word in this text as known so they stop showing as new"
+                onClick={() => void markRemainingKnown()}
+              >
+                ✓ Mark rest known ({remainingNew.length})
               </button>
             )}
             <button

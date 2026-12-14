@@ -181,24 +181,83 @@ const CARDS_SCHEMA = {
   required: ['cards'],
 }
 
-export async function generateCards(opts: {
+/** Spoken Mainland Mandarin guardrails: keep away from stiff 书面语 and push
+ *  authentic conversational 口语 verbs, complements, connectors, and particles. */
+export const ZH_SPOKEN_RULES = [
+  `Use authentic modern Mainland spoken Mandarin (口语) — everyday spoken verbs and complements (e.g. 搞定、折腾、凑合、划算、靠谱、弄一下、看一下、说白了、反正、顺便、那行、没事儿、差不多、搞不好), and natural modal particles (嘛、呗、呢、吧、啊) where people actually say them.`,
+  `Avoid stiff written/textbook phrasing (书面语 such as 然而、因此、十分、进行、于是、非常感谢您的理解) unless a service worker is being politely formal at a counter.`,
+]
+
+export type CardLevel = 'basics' | 'colloquial' | 'domain'
+
+export const CARD_LEVELS: { id: CardLevel; label: string; zhLabel: string; hint: string }[] = [
+  {
+    id: 'basics',
+    label: 'Everyday basics',
+    zhLabel: 'Everyday basics',
+    hint: 'Common foundational words at your deck’s level.',
+  },
+  {
+    id: 'colloquial',
+    label: 'Conversational',
+    zhLabel: 'Real 口语',
+    hint: 'Skip basics — natural spoken verbs, fillers, and phrasing locals actually use.',
+  },
+  {
+    id: 'domain',
+    label: 'Situation & nuance',
+    zhLabel: 'Situation 口语',
+    hint: 'Skip basics — specific terms, counter/service vocab, and realistic expressions for this topic.',
+  },
+]
+
+export function buildGenerateCardsPrompt(opts: {
   deck: Deck
   existingWords: string[]
   blacklistedWords: string[]
   topic?: string
   count?: number
-}): Promise<Suggestion[]> {
-  const { deck, existingWords, blacklistedWords, topic, count = 20 } = opts
-
+  level?: CardLevel
+}): string {
+  const { deck, existingWords, blacklistedWords, topic, count = 20, level = 'basics' } = opts
+  const langCode = langCodeFor(deck.language)
   const exclusions = [...existingWords, ...blacklistedWords]
-  const prompt = [
+
+  const topicLine = topic?.trim()
+    ? `All words must relate to this topic or situation: "${topic.trim()}".`
+    : level === 'basics'
+      ? `Pick genuinely useful, common words a learner should know, at a difficulty consistent with the existing deck.`
+      : `Pick genuinely useful conversational words and spoken expressions a learner hears in daily life.`
+
+  const levelLines: string[] = []
+  if (level === 'colloquial') {
+    levelLines.push(
+      `LEARNER LEVEL — the learner is already conversational. Skip elementary/textbook basics and focus on natural spoken words, colloquial verbs, discourse markers, and everyday phrasing native speakers actually say out loud.`,
+    )
+    if (langCode === 'zh') {
+      levelLines.push(
+        `Skip HSK 1–3 basics (such as 医院、医生、喜欢、工作、朋友、觉得、可以). Prefer real 口语 words and spoken chunks.`,
+      )
+    }
+  } else if (level === 'domain') {
+    levelLines.push(
+      `LEARNER LEVEL — the learner is already conversational and wants high-value vocabulary specific to this exact real-world situation. Skip generic beginner words and prioritize practical domain terms, counter/service terminology, and natural spoken phrases locals actually say in that setting.`,
+    )
+    if (langCode === 'zh') {
+      levelLines.push(
+        `Skip obvious HSK 1–3 basics (such as 医院、医生、健身房、喜欢、可以). Focus on what people actually need to understand and say in this situation.`,
+      )
+    }
+  }
+
+  return [
     `Generate ${count} vocabulary flashcards for a learner of ${deck.language}.`,
     `The deck is called "${deck.name}". Meanings and example translations are in English.`,
-    topic?.trim()
-      ? `All words must relate to this topic: "${topic.trim()}".`
-      : `Pick genuinely useful, common words a learner should know, at a difficulty consistent with the existing deck.`,
+    topicLine,
+    ...levelLines,
     `Each card needs: the word in ${deck.language}, a concise English meaning, a natural example sentence in ${deck.language} that uses the word, an English translation of that sentence, and an "emoji" field with 1-2 emoji that visually evoke the word's meaning (a memory aid).`,
     `Use casual, everyday conversational ${deck.language} — the register people actually speak in daily life, not formal or literary language.`,
+    ...(langCode === 'zh' ? ZH_SPOKEN_RULES : []),
     ROMAN_RULE(deck.language, 'each word'),
     exclusions.length > 0
       ? `Do NOT include any of these words (already known or unwanted): ${exclusions.join(', ')}`
@@ -206,12 +265,25 @@ export async function generateCards(opts: {
   ]
     .filter(Boolean)
     .join('\n')
+}
+
+export async function generateCards(opts: {
+  deck: Deck
+  existingWords: string[]
+  blacklistedWords: string[]
+  topic?: string
+  count?: number
+  level?: CardLevel
+}): Promise<Suggestion[]> {
+  const { existingWords, blacklistedWords } = opts
+  const exclusions = [...existingWords, ...blacklistedWords]
+  const prompt = buildGenerateCardsPrompt(opts)
 
   const parsed = await callGeminiJson<{ cards: Suggestion[] }>(prompt, CARDS_SCHEMA)
 
   // Belt-and-suspenders: filter exclusions client-side too
-  const excluded = new Set(exclusions.map((w) => w.toLowerCase()))
-  return parsed.cards.filter((c) => c.word && !excluded.has(c.word.toLowerCase()))
+  const excluded = new Set(exclusions.map((w) => w.trim().toLowerCase()))
+  return parsed.cards.filter((c) => c.word && !excluded.has(c.word.trim().toLowerCase()))
 }
 
 const EMOJI_SCHEMA = {
@@ -620,7 +692,7 @@ async function translateStory(
   onMeta?: (m: CallMeta) => void,
 ): Promise<{ translation: string; summary: string }> {
   const langCode = langCodeFor(deck.language)
-  const noun = kind === 'learn' ? 'text' : 'story'
+  const noun = kind === 'learn' ? 'text' : kind === 'dialogue' ? 'dialogue' : 'story'
   const chunks = chunkForRewrite(story, langCode, TRANSLATE_CHUNK_WORDS)
 
   const promptFor = (chunk: string) =>
@@ -628,7 +700,9 @@ async function translateStory(
       chunks.length > 1
         ? `Translate this EXTRACT from a ${deck.language} ${noun} into natural English. Other extracts are handled separately — translate only the text below, all of it, and nothing else. Return it as one string in "translation".`
         : `Translate this ${deck.language} ${noun} into natural English. Return the whole translation as one string in "translation".`,
-      `Keep the paragraph breaks of the original, keep dialogue inside quotation marks “…”, and translate every line — do not summarise, abridge or add anything.`,
+      kind === 'dialogue'
+        ? `Keep the speaker labels and blank lines between turns, and translate every line — do not summarise, abridge or add anything.`
+        : `Keep the paragraph breaks of the original, keep dialogue inside quotation marks “…”, and translate every line — do not summarise, abridge or add anything.`,
       `Write English a person would actually write: idiomatic, not a word-for-word calque of the ${deck.language}.`,
       `Text:\n${chunk}`,
     ].join('\n')
@@ -641,7 +715,9 @@ async function translateStory(
     `Below is a finished ${noun} in ${deck.language}, for a language learner.`,
     kind === 'learn'
       ? `Return "summary": what this text explains, in English, at most ${SUMMARY_MAX_WORDS} words. It is shown to the learner BEFORE they read, so they can spend their attention on the language rather than on working out what is being said. Plain and concrete — the main idea, and the people, places and dates it goes through. No questions, no commentary on the text.`
-      : `Return "summary": the plot of this story in English, at most ${SUMMARY_MAX_WORDS} words. It is shown to the learner BEFORE they read, so they can spend their attention on the language rather than on working out what is happening. Plain and concrete — who, where, what happens — naming the characters. No suspense-building, no questions, no commentary on the story.`,
+      : kind === 'dialogue'
+        ? `Return "summary": the situation and main friction or twist in this dialogue, in English, at most ${SUMMARY_MAX_WORDS} words. It is shown to the learner BEFORE they read, so they know the scene and who is talking. Plain and concrete — who, where, and what complication comes up. No questions, no commentary.`
+        : `Return "summary": the plot of this story in English, at most ${SUMMARY_MAX_WORDS} words. It is shown to the learner BEFORE they read, so they can spend their attention on the language rather than on working out what is happening. Plain and concrete — who, where, what happens — naming the characters. No suspense-building, no questions, no commentary on the story.`,
     `Story:\n${story}`,
   ].join('\n')
 
@@ -1187,18 +1263,24 @@ export function unsuitableForStory(
  *  through talk, because talk is what the reader wants to be able to follow;
  *  an explainer has no one talking, so its own voice relaxes instead. */
 function casualSpec(language: string, kind: StoryKind, register: StoryRegister): string {
-  const id = langCodeFor(language) === 'id'
+  const code = langCodeFor(language)
+  const id = code === 'id'
+  const zh = code === 'zh'
   if (kind !== 'learn' && register === 'friend') return friendSpec(language)
   if (kind === 'learn')
     return id
       ? `CASUAL SPEECH — write it the way someone would explain it out loud to a friend, not the way a textbook writes it: nggak, udah, aja, gimana, emang, kayak, banget, and the odd kok, sih or lho. Relaxed, not slangy.`
-      : `CASUAL SPEECH — write it the way someone would explain it out loud to a friend: the contractions and spoken forms native speakers really use, not textbook ${language}. Relaxed, not slangy.`
+      : zh
+        ? `CASUAL SPEECH — write it the way someone would explain it out loud to a friend.\n${ZH_SPOKEN_RULES.join('\n')}`
+        : `CASUAL SPEECH — write it the way someone would explain it out loud to a friend: the contractions and spoken forms native speakers really use, not textbook ${language}. Relaxed, not slangy.`
   const lines = id
     ? ID_CASUAL_STORY
-    : [
-        `In dialogue, people speak ${language} the way native speakers really talk day to day — the contractions, dropped words, fillers and particles of real speech, not textbook forms.`,
-        `Narration between the dialogue stays plain and relaxed. The casual forms belong to the people talking.`,
-      ]
+    : zh
+      ? ZH_SPOKEN_RULES
+      : [
+          `In dialogue, people speak ${language} the way native speakers really talk day to day — the contractions, dropped words, fillers and particles of real speech, not textbook forms.`,
+          `Narration between the dialogue stays plain and relaxed. The casual forms belong to the people talking.`,
+        ]
   return [
     `CASUAL SPEECH — this reader wants to understand people the way they really talk.`,
     `• Tell a good half of the story through people talking to each other: ordinary exchanges as well as the important ones.`,
@@ -1681,6 +1763,142 @@ export async function writeLearnDraft(opts: LearnDraftOpts, trace?: Trace): Prom
 
   const prose: StoryProse = { title: draft.title, story, ...world }
   return planned && planned.length > 0 ? { ...prose, outline: planned } : prose
+}
+
+export type DialogueLevel = 'everyday' | 'colloquial' | 'native'
+
+export const DIALOGUE_LEVELS: {
+  id: DialogueLevel
+  label: string
+  zhLabel: string
+  hint: string
+}[] = [
+  {
+    id: 'everyday',
+    label: 'Everyday',
+    zhLabel: 'Everyday',
+    hint: 'Clear spoken dialogue (~2,000 common words) plus essential topic terms.',
+  },
+  {
+    id: 'colloquial',
+    label: 'Real spoken',
+    zhLabel: 'Real 口语',
+    hint: 'Natural everyday spoken phrasing, particles, and pushback — no textbook stiffness.',
+  },
+  {
+    id: 'native',
+    label: 'Native',
+    zhLabel: 'Unfiltered native',
+    hint: 'Full-speed local phrasing, idioms people actually say, and subtle nuance.',
+  },
+]
+
+export interface DialogueDraftOpts {
+  deck: Deck
+  topic: string
+  lengthWords: number
+  level: DialogueLevel
+  targetWords?: string[]
+  onDraft?: (draft: StoryDraft) => Promise<void> | void
+  onProgress?: (steps: StoryStep[]) => void
+}
+
+const DIALOGUE_STORY_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    title: { type: 'STRING' },
+    story: { type: 'STRING' },
+    characterNames: { type: 'ARRAY', items: { type: 'STRING' } },
+  },
+  required: ['title', 'story', 'characterNames'],
+}
+
+export function buildDialogueBrief(opts: {
+  language: string
+  topic: string
+  lengthWords: number
+  level: DialogueLevel
+  targetWords?: string[]
+}): string {
+  const { language, topic, lengthWords, level, targetWords = [] } = opts
+  const langCode = langCodeFor(language)
+  const isZh = langCode === 'zh'
+  const cleanTargets = targetWords.map((w) => w.trim()).filter(Boolean)
+
+  const levelGuidance =
+    level === 'everyday'
+      ? `LANGUAGE LEVEL — Everyday (~2,000 common words). Keep sentence structure clear and accessible, while still using the real domain terms this situation requires. Avoid stiff textbook phrasing.`
+      : level === 'colloquial'
+        ? `LANGUAGE LEVEL — Real spoken. Write the way locals actually talk out loud in this situation: natural fillers, discourse markers, modal particles, polite pushback, and spoken shorthand — never stiff textbook dialogue.`
+        : `LANGUAGE LEVEL — Unfiltered native. Write at full natural local speed with authentic idioms, subtle tone shifts, quick counter-questions, and everyday slang/colloquialisms real people use.`
+
+  const speakerRule = isZh
+    ? `FORMAT — Write ONLY spoken dialogue (no narrator prose, no stage directions, no bracketed actions). Put each speaker turn in its own paragraph separated by a blank line, starting with a concise speaker label and full-width colon, e.g. "前台：…" or "我：…". Aim for roughly 16–26 alternating turns totaling about ${lengthWords} words.`
+    : `FORMAT — Write ONLY spoken dialogue (no narrator prose, no stage directions, no bracketed actions). Put each speaker turn in its own paragraph separated by a blank line, starting with a concise speaker label and colon, e.g. "Receptionist: …" or "Me: …". Aim for roughly 16–26 alternating turns totaling about ${lengthWords} words.`
+
+  return [
+    `Write a realistic, practical spoken dialogue in ${language} between 2 (or at most 3) speakers for this real-life situation: "${topic.trim()}".`,
+    speakerRule,
+    `REALISTIC FRICTION & TWISTS — Do NOT write a sterile, overly smooth textbook Q&A. Include realistic everyday friction that happens in real life: e.g. a persistent upsell or package pitch, rapid-fire clarifying questions, a minor hiccup/misunderstanding or paperwork snag, polite pushback or negotiation, and a practical resolution.`,
+    levelGuidance,
+    ...(isZh ? ZH_SPOKEN_RULES : []),
+    cleanTargets.length > 0
+      ? `TARGET VOCABULARY — Weave as many of these words/expressions as fit naturally across the conversation (spread them out; never force an awkward line): ${cleanTargets.join(', ')}.`
+      : '',
+    `Return:`,
+    `- "title": a short, natural title in ${language}.`,
+    `- "story": the full dialogue text formatted as specified above.`,
+    `- "characterNames": ONLY actual personal names used in the text (e.g. ${isZh ? '小王, 李医生' : 'Budi, Sari'}). NEVER include pronouns or generic role labels (such as ${isZh ? '我, 前台, 医生, 销售, 顾客' : 'Me, Receptionist, Doctor, Customer'}), because role labels are real vocabulary the learner should be able to tap.`,
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+export async function writeDialogueDraft(
+  opts: DialogueDraftOpts,
+  trace?: Trace,
+): Promise<StoryProse> {
+  const { deck, topic, lengthWords, level, targetWords } = opts
+  const langCode = langCodeFor(deck.language)
+  const { step } = trace ?? createTrace(opts.onProgress)
+
+  const prompt = buildDialogueBrief({
+    language: deck.language,
+    topic,
+    lengthWords,
+    level,
+    targetWords,
+  })
+
+  const res = await step(
+    'dialogue',
+    'Writing the dialogue',
+    (onMeta) =>
+      callGeminiJson<{ title: string; story: string; characterNames: string[] }>(
+        prompt,
+        DIALOGUE_STORY_SCHEMA,
+        {
+          tier: 'story',
+          effort: 'medium',
+          label: 'dialogue',
+          onMeta,
+        },
+      ),
+    (p) => `${countWords(p.story, langCode)} words`,
+  )
+
+  await opts.onDraft?.({ title: res.title, story: res.story })
+
+  const characterNames = (res.characterNames ?? [])
+    .map((n) => n.trim())
+    .filter(Boolean)
+
+  return {
+    title: res.title,
+    story: res.story,
+    characterNames,
+    bible: EMPTY_BIBLE,
+  }
 }
 
 /** The Learn brief: what the writing call is told when the thread explains a

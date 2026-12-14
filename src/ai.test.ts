@@ -7,6 +7,9 @@ import {
   isRefusal,
   trimForRetry,
   unsuitableForStory,
+  buildGenerateCardsPrompt,
+  buildDialogueBrief,
+  ZH_SPOKEN_RULES,
   GLOSSARY_CHUNK_WORDS,
   SIMPLIFY_CHUNK_WORDS,
   groupParagraphs,
@@ -234,5 +237,95 @@ describe('unsuitableForStory', () => {
 
   it('leaves other languages alone', () => {
     expect(unsuitableForStory('saya', 'Malay', 'casual')).toBe(false)
+  })
+})
+
+describe('buildGenerateCardsPrompt', () => {
+  const zhDeck = { id: 1, name: 'China Trip', language: 'Chinese', createdAt: 0 }
+  const idDeck = { id: 2, name: 'Indo', language: 'Indonesian', createdAt: 0 }
+
+  it('includes topic, exclusions, and romanization rules', () => {
+    const prompt = buildGenerateCardsPrompt({
+      deck: zhDeck,
+      existingWords: ['挂号'],
+      blacklistedWords: ['你好'],
+      topic: 'hospital checkup',
+      level: 'basics',
+    })
+    expect(prompt).toContain('hospital checkup')
+    expect(prompt).toContain('挂号, 你好')
+    expect(prompt).toContain('Hanyu Pinyin')
+    expect(prompt).toContain(ZH_SPOKEN_RULES[0])
+  })
+
+  it('skips elementary basics and stresses 口语 for colloquial and domain levels in Chinese', () => {
+    const colloquial = buildGenerateCardsPrompt({
+      deck: zhDeck,
+      existingWords: [],
+      blacklistedWords: [],
+      level: 'colloquial',
+    })
+    expect(colloquial).toContain('already conversational')
+    expect(colloquial).toContain('Skip HSK 1–3 basics')
+
+    const domain = buildGenerateCardsPrompt({
+      deck: zhDeck,
+      existingWords: [],
+      blacklistedWords: [],
+      topic: 'gym membership',
+      level: 'domain',
+    })
+    expect(domain).toContain('gym membership')
+    expect(domain).toContain('specific to this exact real-world situation')
+    expect(domain).toContain('Skip obvious HSK 1–3 basics')
+  })
+
+  it('keeps non-Chinese decks free of Chinese-specific rules', () => {
+    const prompt = buildGenerateCardsPrompt({
+      deck: idDeck,
+      existingWords: [],
+      blacklistedWords: [],
+      level: 'colloquial',
+    })
+    expect(prompt).not.toContain('HSK')
+    expect(prompt).not.toContain(ZH_SPOKEN_RULES[0])
+  })
+})
+
+describe('buildDialogueBrief', () => {
+  it('includes realistic friction, Chinese speaker formatting, 口语 rules, and target words', () => {
+    const prompt = buildDialogueBrief({
+      language: 'Chinese',
+      topic: 'negotiating a gym membership',
+      lengthWords: 400,
+      level: 'colloquial',
+      targetWords: ['办卡', '私教'],
+    })
+    expect(prompt).toContain('negotiating a gym membership')
+    expect(prompt).toContain('400 words')
+    expect(prompt).toContain('REALISTIC FRICTION & TWISTS')
+    expect(prompt).toContain('前台：…')
+    expect(prompt).toContain('办卡, 私教')
+    expect(prompt).toContain('NEVER include pronouns or generic role labels')
+    expect(prompt).toContain(ZH_SPOKEN_RULES[0])
+  })
+
+  it('adjusts guidance across everyday, colloquial, and native levels', () => {
+    const everyday = buildDialogueBrief({
+      language: 'Indonesian',
+      topic: 'buying medicine',
+      lengthWords: 300,
+      level: 'everyday',
+    })
+    const native = buildDialogueBrief({
+      language: 'Indonesian',
+      topic: 'buying medicine',
+      lengthWords: 300,
+      level: 'native',
+    })
+    expect(everyday).toContain('Everyday (~2,000 common words)')
+    expect(everyday).toContain('Receptionist: …')
+    expect(everyday).not.toContain(ZH_SPOKEN_RULES[0])
+    expect(native).toContain('Unfiltered native')
   })
 })
