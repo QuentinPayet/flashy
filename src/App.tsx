@@ -328,6 +328,10 @@ export default function App() {
               setStoryDraft({ deckId: route.deckId, kind: 'dialogue', topic, targetWords })
               setRoute({ name: 'story', deckId: route.deckId })
             }}
+            onOpenPaste={() => {
+              setStoryDraft({ deckId: route.deckId, kind: 'paste' })
+              setRoute({ name: 'story', deckId: route.deckId })
+            }}
             onOpenStory={(deckId, storyId) => setRoute({ name: 'story', deckId, storyId })}
             onListen={() => setRoute({ name: 'listen', deckId: route.deckId })}
             onTranslate={() => setRoute({ name: 'translate', deckId: route.deckId })}

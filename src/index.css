@@ -1989,8 +1989,60 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
 
 .story-form-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 20px; }
 .story-page { max-width: 640px; }
-.story-page .story-body { font-size: 17px; line-height: 1.9; }
+.story-page .story-body { font-size: 17px; line-height: 1.9; white-space: normal; }
 .story-page .story-body.is-dialogue { line-height: 2.05; }
+.story-para { margin-bottom: 1em; }
+.story-para:last-child { margin-bottom: 0; }
+.story-body.is-dialogue .story-para { margin-bottom: 1.15em; }
+.story-para-text { white-space: pre-wrap; }
+.para-en-btn {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  vertical-align: middle;
+  cursor: pointer;
+  opacity: 0.65;
+  transition: opacity 0.15s ease, color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+.para-en-btn:hover,
+.para-en-btn.on {
+  opacity: 1;
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: var(--accent-soft);
+}
+.story-para-en {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--ink-2);
+  border-left: 2px solid var(--line);
+  padding-left: 10px;
+  margin-top: 6px;
+}
+.paste-textarea {
+  width: 100%;
+  min-height: 160px;
+  resize: vertical;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  line-height: 1.6;
+}
+.paste-textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+}
 .dialogue-target-chips {
   display: flex;
   flex-wrap: wrap;
@@ -2525,6 +2577,21 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
 .word-sheet-emoji { font-size: 26px; line-height: 1; }
 /* Romanization line in the tap-to-define sheet (non-Latin scripts). */
 .word-sheet-roman { color: var(--ink-2); font-size: 14px; font-style: italic; margin: -6px 0 8px; }
+.word-sheet-expand {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+.word-sheet-expand > span {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-3);
+  margin-right: 2px;
+}
 /* The keyword mnemonic: a lightbulb and one sentence, set apart from the
    definition so it reads as a memory aid rather than a second meaning. */
 .word-sheet-mnemonic {

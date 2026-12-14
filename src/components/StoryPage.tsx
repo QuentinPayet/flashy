@@ -185,6 +185,10 @@ interface Definition {
   isName?: boolean
   /** The sentence in which the word was tapped (for instant sentence translation/nuance). */
   sentence?: string
+  /** Token coordinates inside `layout.rows` so the pop-up can expand left/right into a phrase. */
+  sentenceIdx?: number
+  startTok?: number
+  endTok?: number
 }
 
 /** A plan line's title — the part before its colon (see `planCourse`). */
@@ -195,7 +199,9 @@ function planTitle(line: string): string {
 
 export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsumed, onExit }: Props) {
   const [topic, setTopic] = useState('')
-  // Invent a story, explain a real topic, or write a situation dialogue (see `StoryKind`).
+  const [pasteTitle, setPasteTitle] = useState('')
+  const [pasteText, setPasteText] = useState('')
+  // Invent a story, explain a real topic, write a dialogue, or read pasted text (see `StoryKind`).
   // Only picked for a new thread; a continuation is whatever its thread is.
   const [kind, setKind] = useState<StoryKind>('story')
   const [vocabLevel, setVocabLevel] = useState<VocabLevel>(DEFAULT_VOCAB_LEVEL)
@@ -230,6 +236,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
 
   const [story, setStory] = useState<SavedStory | null>(null)
   const [showTranslation, setShowTranslation] = useState(false)
+  const [openParas, setOpenParas] = useState<Set<number>>(() => new Set())
   const [selected, setSelected] = useState<Definition | null>(null)
   // One-handed pop-up (see `storyThumb`): its extras can fold away behind
   // "More". Each word opens with them showing.
@@ -675,11 +682,48 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     }
   }, [commonEntries, commonIndex, langCode, defs])
 
-  // Sentences of the open story — the read-aloud unit and highlight granularity.
-  const sentences = useMemo(
-    () => (story ? splitSentences(story.story, langCode) : []),
-    [story, langCode],
-  )
+  // Sentences grouped by paragraph so each paragraph can toggle its own English peek
+  // while keeping `sentences` as the flat read-aloud / bookmark unit.
+  const { sentences, paraGroups, transParas } = useMemo(() => {
+    if (!story) {
+      return {
+        sentences: [] as string[],
+        paraGroups: [] as { paraIdx: number; sentenceIndices: number[] }[],
+        transParas: [] as string[],
+      }
+    }
+    const rawParas = story.story
+      .split(/\n\s*\n/)
+      .map((p) => p.trim())
+      .filter(Boolean)
+    const paras = rawParas.length > 0 ? rawParas : [story.story]
+    const allSentences: string[] = []
+    const groups: { paraIdx: number; sentenceIndices: number[] }[] = []
+    for (const [paraIdx, para] of paras.entries()) {
+      const parts = splitSentences(para, langCode)
+      const list = parts.length > 0 ? parts : [para]
+      const sentenceIndices: number[] = []
+      for (const s of list) {
+        sentenceIndices.push(allSentences.length)
+        allSentences.push(s)
+      }
+      groups.push({ paraIdx, sentenceIndices })
+    }
+    const tParas = (story.translation ?? '')
+      .split(/\n\s*\n/)
+      .map((p) => p.trim())
+      .filter(Boolean)
+    return { sentences: allSentences, paraGroups: groups, transParas: tParas }
+  }, [story, langCode])
+  const hasAlignedParas = paraGroups.length > 0 && transParas.length === paraGroups.length
+  function toggleParaEn(paraIdx: number) {
+    setOpenParas((prev) => {
+      const next = new Set(prev)
+      if (next.has(paraIdx)) next.delete(paraIdx)
+      else next.add(paraIdx)
+      return next
+    })
+  }
 
   // Tokenize into sentences → chunks, numbering each word with a story-global
   // index (the bookmark unit) and recording which sentence each word is in.
@@ -1438,6 +1482,34 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
         setLoading(false)
       }
       return
+    } else if (kind === 'paste') {
+      const normalized = pasteText
+        .replace(/\r\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim()
+      if (!normalized) return
+      const firstLine = normalized
+        .split('\n')
+        .map((l) => l.trim())
+        .find(Boolean) ?? 'Pasted text'
+      const fallbackTitle =
+        firstLine.length > 32 ? `${firstLine.slice(0, 32).trimEnd()}…` : firstLine
+      const record: Omit<SavedStory, 'id'> = {
+        deckId,
+        title: pasteTitle.trim() || fallbackTitle,
+        story: normalized,
+        translation: '',
+        glossary: [],
+        summary: '',
+        kind: 'paste',
+        createdAt: Date.now(),
+      }
+      const id = await db.stories.add(record)
+      setPasteTitle('')
+      setPasteText('')
+      openStory({ ...record, id })
+      window.scrollTo({ top: 0 })
+      return
     } else if (kind === 'story') {
       if (pitchBlueprint) {
         await runNovelChapter({
@@ -1652,6 +1724,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     // last time — gets them now, in the background, while it is read.
     if (!s.translation && (s.glossary?.length ?? 0) === 0) void annotate(s)
     setShowTranslation(false)
+    setOpenParas(new Set())
     setSelected(null)
     setNudge('')
     setInInput(false)
@@ -1835,13 +1908,20 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     void recordWordTap(deckId, key)
 
     const si = layout.wordToSentence[wordIdx]
+    const ti = si != null ? layout.rows[si]?.findIndex((t) => t.wordIdx === wordIdx) : -1
     const sentence = si != null ? sentences[si]?.trim() : undefined
+    const span = {
+      sentence,
+      sentenceIdx: si,
+      startTok: ti != null && ti >= 0 ? ti : undefined,
+      endTok: ti != null && ti >= 0 ? ti : undefined,
+    }
 
     const def = defs.get(key)
     if (def) {
       // Exact glossary/deck entry — its own meaning is authoritative. Trust the
       // bank (surface or root) over the model's isNew flag for the "new" pill.
-      setSelected({ ...def, isNew: !deckKey, sentence })
+      setSelected({ ...def, isNew: !deckKey, ...span })
       return
     }
     if (rootCard) {
@@ -1855,11 +1935,59 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
         rootInDeck: true,
         roman: rootCard.roman,
         emoji: rootCard.emoji,
-        sentence,
+        ...span,
       })
       return
     }
-    setSelected({ word: display, meaning: '', isNew: true, loading: true, sentence })
+    setSelected({ word: display, meaning: '', isNew: true, loading: true, ...span })
+    void lookupMissing(display, key, sentence)
+  }
+
+  function expandSelected(dir: 'left' | 'right') {
+    if (!selected || selected.sentenceIdx == null || selected.startTok == null || selected.endTok == null) return
+    const si = selected.sentenceIdx
+    const rowTokens = layout.rows[si]
+    if (!rowTokens) return
+    let nextStart = selected.startTok
+    let nextEnd = selected.endTok
+    if (dir === 'left') {
+      let found: number | null = null
+      for (let k = selected.startTok - 1; k >= 0; k--) {
+        if (rowTokens[k].wordIdx >= 0 && definable(defKey(rowTokens[k].tok))) {
+          found = k
+          break
+        }
+      }
+      if (found == null) return
+      nextStart = found
+    } else {
+      let found: number | null = null
+      for (let k = selected.endTok + 1; k < rowTokens.length; k++) {
+        if (rowTokens[k].wordIdx >= 0 && definable(defKey(rowTokens[k].tok))) {
+          found = k
+          break
+        }
+      }
+      if (found == null) return
+      nextEnd = found
+    }
+    const rawPhrase = rowTokens
+      .slice(nextStart, nextEnd + 1)
+      .map((t) => t.tok)
+      .join('')
+      .trim()
+    const display = rawPhrase.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+    const key = defKey(display)
+    if (!key) return
+    const sentence = sentences[si]?.trim()
+    const span = { sentence, sentenceIdx: si, startTok: nextStart, endTok: nextEnd }
+    const deckKey = resolveDeckKey(key)
+    const def = defs.get(key)
+    if (def) {
+      setSelected({ ...def, word: display, isNew: !deckKey, ...span })
+      return
+    }
+    setSelected({ word: display, meaning: '', isNew: true, loading: true, ...span })
     void lookupMissing(display, key, sentence)
   }
 
@@ -1929,7 +2057,14 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
       }
       setSelected((sel) =>
         sel?.loading && defKey(sel.word) === key
-          ? { ...entry, isNew: true, sentence: sel.sentence }
+          ? {
+              ...entry,
+              isNew: true,
+              sentence: sel.sentence,
+              sentenceIdx: sel.sentenceIdx,
+              startTok: sel.startTok,
+              endTok: sel.endTok,
+            }
           : sel,
       )
     } catch {
@@ -2005,12 +2140,15 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     // Carried over from the definition, so a word added while reading arrives in
     // the deck with the same mnemonic it was met with.
     emoji?: string,
+    example?: string,
+    exampleTranslation?: string,
   ) {
     await db.cards.add({
       deckId,
       word,
       meaning,
-      example: '',
+      example: (example ?? '').trim(),
+      exampleTranslation: exampleTranslation?.trim() || undefined,
       roman: roman || undefined,
       emoji: emoji || undefined,
       ...newCardDefaults(),
@@ -2331,11 +2469,13 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
   const prepForThis = prep && chain[0]?.id === prep.rootId ? prep : null
   const isPreparingThis = !!(prepForThis && !prepForThis.error)
 
-  // A story/novel needs a bank; Learn needs a bank + topic; Dialogue works even on an empty bank as long as there is a situation.
+  // A story/novel needs a bank; Learn needs a bank + topic; Dialogue and Paste work even on an empty bank.
   const canRun =
-    formKind === 'dialogue'
-      ? topic.trim() !== ''
-      : bankSize > 0 && (formKind !== 'learn' || continuing !== null || topic.trim() !== '')
+    formKind === 'paste'
+      ? pasteText.trim() !== ''
+      : formKind === 'dialogue'
+        ? topic.trim() !== ''
+        : bankSize > 0 && (formKind !== 'learn' || continuing !== null || topic.trim() !== '')
 
   const traceList = steps.length > 0 && (
     <ul className="story-trace">
@@ -2436,10 +2576,14 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
           {story
             ? story.kind === 'dialogue'
               ? 'Dialogue'
-              : 'Story'
+              : story.kind === 'paste'
+                ? 'Read'
+                : 'Story'
             : !continuing && kind === 'dialogue'
               ? 'Dialogue'
-              : 'Story'}
+              : !continuing && kind === 'paste'
+                ? 'Read'
+                : 'Story'}
         </h1>
         <span className="sub">
           {deck.name} ·{' '}
@@ -2589,6 +2733,14 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                     >
                       Dialogue
                     </button>
+                    <button
+                      type="button"
+                      className={kind === 'paste' ? 'on' : ''}
+                      title="Paste any real text to read with Flashy’s dictionary and pinyin"
+                      onClick={() => setKind('paste')}
+                    >
+                      Paste
+                    </button>
                   </div>
                 </div>
                 {kind === 'story' && (
@@ -2628,31 +2780,57 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                     </div>
                   </>
                 )}
-                <div className="field">
-                  <label htmlFor="story-topic">
-                    {kind === 'learn'
-                      ? 'What do you want to learn about?'
-                      : kind === 'dialogue'
-                        ? 'Situation / topic'
-                        : 'Premise / topic (optional)'}
-                  </label>
-                  <input
-                    id="story-topic"
-                    autoFocus
-                    value={topic}
-                    onChange={(e) => setTopic(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && !loading && canRun && run()}
-                    placeholder={
-                      kind === 'learn'
-                        ? 'e.g. the history of Indonesia, how inflation works'
+                {kind === 'paste' ? (
+                  <>
+                    <div className="field">
+                      <label htmlFor="paste-title">Title (optional)</label>
+                      <input
+                        id="paste-title"
+                        value={pasteTitle}
+                        onChange={(e) => setPasteTitle(e.target.value)}
+                        placeholder="e.g. WeChat thread, Xiaohongshu post, menu"
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="paste-text">Text to read</label>
+                      <textarea
+                        id="paste-text"
+                        className="paste-textarea"
+                        autoFocus
+                        rows={8}
+                        value={pasteText}
+                        onChange={(e) => setPasteText(e.target.value)}
+                        placeholder={`Paste any ${deck.language} text here — WeChat messages, Xiaohongshu posts, articles, menus…`}
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <div className="field">
+                    <label htmlFor="story-topic">
+                      {kind === 'learn'
+                        ? 'What do you want to learn about?'
                         : kind === 'dialogue'
-                          ? langCode === 'zh'
-                            ? 'e.g. going to the hospital for a checkup, negotiating a gym membership'
-                            : 'e.g. negotiating a gym membership, going to a clinic'
-                          : 'e.g. two siblings inherit their late father’s failing warung in Yogyakarta'
-                    }
-                  />
-                </div>
+                          ? 'Situation / topic'
+                          : 'Premise / topic (optional)'}
+                    </label>
+                    <input
+                      id="story-topic"
+                      autoFocus
+                      value={topic}
+                      onChange={(e) => setTopic(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && !loading && canRun && run()}
+                      placeholder={
+                        kind === 'learn'
+                          ? 'e.g. the history of Indonesia, how inflation works'
+                          : kind === 'dialogue'
+                            ? langCode === 'zh'
+                              ? 'e.g. going to the hospital for a checkup, negotiating a gym membership'
+                              : 'e.g. negotiating a gym membership, going to a clinic'
+                            : 'e.g. two siblings inherit their late father’s failing warung in Yogyakarta'
+                      }
+                    />
+                  </div>
+                )}
                 {kind === 'dialogue' && (
                   <>
                     <div className="field">
@@ -2753,7 +2931,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                 )}
               </>
             )}
-            {!pitchBlueprint && formKind !== 'dialogue' && (
+            {!pitchBlueprint && formKind !== 'dialogue' && formKind !== 'paste' && (
               <>
                 <div className="field">
                   <label htmlFor="story-length">
@@ -2847,11 +3025,13 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                   ? formKind === 'learn'
                     ? `Writes the next part of the series, building on what it has covered.`
                     : `Plans the chapter’s scenes against the story ledger, then writes it in ${deck.language}.`
-                  : formKind === 'dialogue'
-                    ? `Writes a realistic spoken dialogue with real-life pushback and hiccups in ${deck.language}.`
-                    : formKind === 'learn'
-                      ? `Plans a short series on the topic, then explains the first part in casual, everyday ${deck.language}, weaving in words you're learning.`
-                      : `Designs the full story cast, arcs, and chapter roadmap first, letting you preview the spoiler-free pitch before Chapter 1.`}{' '}
+                  : formKind === 'paste'
+                    ? `Opens your pasted ${deck.language} text in the reader and builds its translation and glossary in the background.`
+                    : formKind === 'dialogue'
+                      ? `Writes a realistic spoken dialogue with real-life pushback and hiccups in ${deck.language}.`
+                      : formKind === 'learn'
+                        ? `Plans a short series on the topic, then explains the first part in casual, everyday ${deck.language}, weaving in words you're learning.`
+                        : `Designs the full story cast, arcs, and chapter roadmap first, letting you preview the spoiler-free pitch before Chapter 1.`}{' '}
                 Tap any word while reading for its meaning.
               </p>
             )}
@@ -2871,14 +3051,16 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
             {traceList}
             {error && <p className="note error-note">{error}</p>}
             <div className="story-form-actions">
-              <button
-                className="btn ghost"
-                onClick={showPrompt}
-                disabled={loading || !canRun}
-                title="See the exact instructions that would be sent, without sending anything"
-              >
-                See prompt
-              </button>
+              {formKind !== 'paste' && (
+                <button
+                  className="btn ghost"
+                  onClick={showPrompt}
+                  disabled={loading || !canRun}
+                  title="See the exact instructions that would be sent, without sending anything"
+                >
+                  See prompt
+                </button>
+              )}
               {pitchBlueprint ? (
                 <button
                   className="btn ghost"
@@ -2904,8 +3086,10 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
               >
                 {loading
                   ? `${steps.find((s) => s.ms == null)?.label ?? 'Starting'}…`
-                  : formKind === 'dialogue'
-                    ? '✦ Write dialogue'
+                  : formKind === 'paste'
+                    ? '✦ Open in reader'
+                    : formKind === 'dialogue'
+                      ? '✦ Write dialogue'
                     : formKind === 'learn'
                       ? continuing
                         ? 'Next part'
@@ -2976,7 +3160,9 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                             ? 'Learn · '
                             : root.kind === 'dialogue'
                               ? 'Dialogue · '
-                              : ''}
+                              : root.kind === 'paste'
+                                ? 'Pasted · '
+                                : ''}
                         {novel && novel.totalChapters > 1 ? `Ch 1: ${root.title} · ` : root.topic ? `${root.topic} · ` : ''}
                         {new Date(root.createdAt).toLocaleDateString()} ·{' '}
                         {countWords(root.story, langCode)} words
@@ -3169,7 +3355,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
               ) : (
                 <p className="story-summary">
                   <b>
-                    {story.kind === 'learn'
+                    {story.kind === 'learn' || story.kind === 'paste'
                       ? 'In short'
                       : story.kind === 'dialogue'
                         ? 'Scene'
@@ -3566,109 +3752,109 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
             className={`story-body${marking ? ' marking' : ''}${story.kind === 'dialogue' ? ' is-dialogue' : ''}`}
             style={{ fontSize: `${17 * settings.storyFontScale}px` }}
           >
-            {layout.rows.map((tokens, i) => (
-              <span
-                key={i}
-                ref={(el) => {
-                  sentenceRefs.current[i] = el
-                }}
-                className={`story-sentence${i === activeSentence ? ' active' : ''}`}
-              >
-                {tokens.map((t, ti) => {
-                  if (t.wordIdx < 0)
+            {paraGroups.map(({ paraIdx, sentenceIndices }) => (
+              <div key={paraIdx} className="story-para">
+                <span className="story-para-text">
+                  {sentenceIndices.map((i) => {
+                    const tokens = layout.rows[i] ?? []
                     return (
-                      <span key={ti} className={t.quoted ? 'story-quoted' : undefined}>
-                        {t.tok}
+                      <span
+                        key={i}
+                        ref={(el) => {
+                          sentenceRefs.current[i] = el
+                        }}
+                        className={`story-sentence${i === activeSentence ? ' active' : ''}`}
+                      >
+                        {tokens.map((t, ti) => {
+                          if (t.wordIdx < 0)
+                            return (
+                              <span key={ti} className={t.quoted ? 'story-quoted' : undefined}>
+                                {t.tok}
+                              </span>
+                            )
+                          const marked = t.wordIdx === story.bookmark
+                          const key = defKey(t.tok)
+                          const isName = nameKeys.has(key)
+                          const isNew = !isName && isNewWord(key)
+                          const inStudy = !isName && !isNew && isInStudy(key)
+                          const fade = isNew ? fadeFor(key) : 0
+                          const cls = isName
+                            ? ' story-name'
+                            : isNew
+                              ? isRareWord(t.tok, key)
+                                ? ' new-word rare-word'
+                                : ' new-word'
+                              : inStudy
+                                ? ' study-word'
+                                : ' plain'
+                          const emoji = showEmoji && (isNew || inStudy) ? emojiFor(key) : undefined
+                          const roman =
+                            romanMode === 'all' || (romanMode === 'new' && isNew)
+                              ? defs.get(key)?.roman
+                              : undefined
+                          const gloss =
+                            glossMode === 'all' && (isNew || inStudy)
+                              ? microGloss(
+                                  defs.get(key)?.meaning ??
+                                    cardByKey.get(resolveDeckKey(key) ?? '')?.meaning,
+                                )
+                              : glossMode === 'first' && isNew && fade === 0 && firstAt.get(key) === t.wordIdx
+                                ? microGloss(defs.get(key)?.meaning)
+                                : undefined
+                          const ruby = [roman, gloss].filter(Boolean).join(' · ')
+                          return (
+                            <span key={ti} className={marked ? 'story-marked-word' : undefined}>
+                              {marked && <Icon name="bookmark" className="story-bookmark-marker" />}
+                              <button
+                                ref={
+                                  marked
+                                    ? (el) => {
+                                        bookmarkWordRef.current = el
+                                      }
+                                    : undefined
+                                }
+                                className={`story-word${cls}${t.quoted ? ' story-quoted' : ''}`}
+                                onClick={() => onWordTap(t.tok, t.wordIdx)}
+                              >
+                                {emoji && (
+                                  <span className="story-word-emoji" aria-hidden="true">
+                                    {emoji}
+                                  </span>
+                                )}
+                                {ruby ? (
+                                  <ruby>
+                                    {t.tok}
+                                    <rt className={gloss ? 'rt-gloss' : undefined}>{ruby}</rt>
+                                  </ruby>
+                                ) : (
+                                  t.tok
+                                )}
+                              </button>
+                            </span>
+                          )
+                        })}
                       </span>
                     )
-                  const marked = t.wordIdx === story.bookmark
-                  const key = defKey(t.tok)
-                  // Highlight straight from deck membership so ANY word not in
-                  // the bank is orange — even ones the glossary missed. Deck
-                  // words still in study are green; known and ignored ones read
-                  // as plain prose. Character names get their own colour.
-                  const isName = nameKeys.has(key)
-                  const isNew = !isName && isNewWord(key)
-                  const inStudy = !isName && !isNew && isInStudy(key)
-                  // How many stories the word has been read in since the
-                  // reader last needed to tap it. This used to fade the
-                  // word's colour a step per story; a paler highlight turned
-                  // out to tell the reader nothing they could act on, so the
-                  // colour is now constant and the count's one remaining job
-                  // is deciding whether the micro-gloss is still shown.
-                  const fade = isNew ? fadeFor(key) : 0
-                  const cls = isName
-                    ? ' story-name'
-                    : isNew
-                      ? isRareWord(t.tok, key)
-                        ? ' new-word rare-word'
-                        : ' new-word'
-                      : inStudy
-                        ? ' study-word'
-                        : ' plain'
-                  // Only on the words still being learned. On known words it
-                  // would be decoration, and on every word it would be noise
-                  // that stops the few that matter from standing out.
-                  const emoji = showEmoji && (isNew || inStudy) ? emojiFor(key) : undefined
-                  // Ruby romanization above the word, per the setting.
-                  const roman =
-                    romanMode === 'all' || (romanMode === 'new' && isNew)
-                      ? defs.get(key)?.roman
-                      : undefined
-                  // The micro-gloss: a new word's meaning above its FIRST
-                  // appearance only — and only while the word is genuinely
-                  // unfamiliar. Once the reader has read past it in an
-                  // earlier story without needing a tap, the gloss is
-                  // withdrawn and the word asks to be remembered instead;
-                  // a tap brings it back along with the colour. Shares the
-                  // ruby line with romanization when both apply.
-                  //
-                  // 'all' is the reader asking for every coloured word to
-                  // carry its meaning, every time, faded or not. A word in
-                  // study falls back to its own card when the story's
-                  // glossary missed it.
-                  const gloss =
-                    glossMode === 'all' && (isNew || inStudy)
-                      ? microGloss(
-                          defs.get(key)?.meaning ??
-                            cardByKey.get(resolveDeckKey(key) ?? '')?.meaning,
-                        )
-                      : glossMode === 'first' && isNew && fade === 0 && firstAt.get(key) === t.wordIdx
-                        ? microGloss(defs.get(key)?.meaning)
-                        : undefined
-                  const ruby = [roman, gloss].filter(Boolean).join(' · ')
-                  return (
-                    <span key={ti} className={marked ? 'story-marked-word' : undefined}>
-                      {marked && <Icon name="bookmark" className="story-bookmark-marker" />}
-                      <button
-                        ref={
-                          marked
-                            ? (el) => {
-                                bookmarkWordRef.current = el
-                              }
-                            : undefined
-                        }
-                        className={`story-word${cls}${t.quoted ? ' story-quoted' : ''}`}
-                        onClick={() => onWordTap(t.tok, t.wordIdx)}
-                      >
-                        {emoji && (
-                          <span className="story-word-emoji" aria-hidden="true">
-                            {emoji}
-                          </span>
-                        )}
-                        {ruby ? (
-                          <ruby>
-                            {t.tok}
-                            <rt className={gloss ? 'rt-gloss' : undefined}>{ruby}</rt>
-                          </ruby>
-                        ) : (
-                          t.tok
-                        )}
-                      </button>
-                    </span>
-                  )
-                })}
-              </span>
+                  })}
+                </span>
+                {hasAlignedParas && (
+                  <button
+                    type="button"
+                    className={`para-en-btn${openParas.has(paraIdx) ? ' on' : ''}`}
+                    title={
+                      openParas.has(paraIdx)
+                        ? 'Hide English translation for this paragraph'
+                        : 'Peek at English translation for this paragraph'
+                    }
+                    onClick={() => toggleParaEn(paraIdx)}
+                  >
+                    EN
+                  </button>
+                )}
+                {hasAlignedParas && openParas.has(paraIdx) && transParas[paraIdx] && (
+                  <div className="story-para-en">{transParas[paraIdx]}</div>
+                )}
+              </div>
             ))}
           </div>
           {showTranslation && <div className="story-translation">{story.translation}</div>}
@@ -3867,7 +4053,13 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                       <button
                         className="add-word"
                         title={`Add “${w.word}” to the deck`}
-                        onClick={() => addWord(w.word, w.meaning, 'inStudy', w.roman, w.emoji)}
+                        onClick={() => {
+                          const idx = firstAt.get(defKey(w.word))
+                          const si = idx != null ? layout.wordToSentence[idx] : undefined
+                          const ex = si != null ? sentences[si]?.trim() : undefined
+                          const exTr = ex ? story.sentenceNotes?.[ex]?.translation : undefined
+                          void addWord(w.word, w.meaning, 'inStudy', w.roman, w.emoji, ex, exTr)
+                        }}
                       >
                         +
                       </button>
@@ -4038,7 +4230,16 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                     disabled={!selectedCard && !selected.meaning}
                     onClick={() => {
                       if (selectedCard) void setCardStatus([selectedCard.id], s.key)
-                      else void addWord(selected.word, selected.meaning, s.key, selected.roman, selected.emoji)
+                      else
+                        void addWord(
+                          selected.word,
+                          selected.meaning,
+                          s.key,
+                          selected.roman,
+                          selected.emoji,
+                          selected.sentence,
+                          selectedSentenceNote?.translation,
+                        )
                       setSelected(null)
                     }}
                   >
@@ -4095,6 +4296,48 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
             {(selected.roman || selectedCard?.roman) && (
               <div className="word-sheet-roman">{selected.roman ?? selectedCard?.roman}</div>
             )}
+            {selected.sentenceIdx != null &&
+              selected.startTok != null &&
+              selected.endTok != null &&
+              (() => {
+                const rowTokens = layout.rows[selected.sentenceIdx] ?? []
+                let hasLeft = false
+                for (let k = selected.startTok - 1; k >= 0; k--) {
+                  if (rowTokens[k].wordIdx >= 0 && definable(defKey(rowTokens[k].tok))) {
+                    hasLeft = true
+                    break
+                  }
+                }
+                let hasRight = false
+                for (let k = selected.endTok + 1; k < rowTokens.length; k++) {
+                  if (rowTokens[k].wordIdx >= 0 && definable(defKey(rowTokens[k].tok))) {
+                    hasRight = true
+                    break
+                  }
+                }
+                if (!hasLeft && !hasRight) return null
+                return (
+                  <div className="word-sheet-expand">
+                    <span>Expand phrase</span>
+                    <button
+                      type="button"
+                      className="btn small ghost"
+                      disabled={!hasLeft}
+                      onClick={() => expandSelected('left')}
+                    >
+                      ← word
+                    </button>
+                    <button
+                      type="button"
+                      className="btn small ghost"
+                      disabled={!hasRight}
+                      onClick={() => expandSelected('right')}
+                    >
+                      word →
+                    </button>
+                  </div>
+                )
+              })()}
             <div className="word-sheet-meaning">
               {selected.loading
                 ? 'Looking it up…'
@@ -4253,7 +4496,17 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                     <button
                       className="btn small primary"
                       disabled={!selected.meaning}
-                      onClick={() => addWord(selected.word, selected.meaning, 'inStudy', selected.roman, selected.emoji)}
+                      onClick={() =>
+                        addWord(
+                          selected.word,
+                          selected.meaning,
+                          'inStudy',
+                          selected.roman,
+                          selected.emoji,
+                          selected.sentence,
+                          selectedSentenceNote?.translation,
+                        )
+                      }
                     >
                       Add to deck
                     </button>
@@ -4261,7 +4514,17 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                       className="btn small"
                       disabled={!selected.meaning}
                       title="Add to the deck already marked as known"
-                      onClick={() => addWord(selected.word, selected.meaning, 'known', selected.roman, selected.emoji)}
+                      onClick={() =>
+                        addWord(
+                          selected.word,
+                          selected.meaning,
+                          'known',
+                          selected.roman,
+                          selected.emoji,
+                          selected.sentence,
+                          selectedSentenceNote?.translation,
+                        )
+                      }
                     >
                       Add as known
                     </button>
@@ -4269,7 +4532,17 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                       className="btn small"
                       disabled={!selected.meaning}
                       title="Not vocabulary (a name, a brand…) — add it so the story stops flagging it as new, without counting it as a word you know"
-                      onClick={() => addWord(selected.word, selected.meaning, 'ignored', selected.roman, selected.emoji)}
+                      onClick={() =>
+                        addWord(
+                          selected.word,
+                          selected.meaning,
+                          'ignored',
+                          selected.roman,
+                          selected.emoji,
+                          selected.sentence,
+                          selectedSentenceNote?.translation,
+                        )
+                      }
                     >
                       Ignore
                     </button>

@@ -20,6 +20,7 @@ interface Props {
   onStudyFlip: () => void
   onStory: () => void
   onOpenDialogue: (topic?: string, targetWords?: string[]) => void
+  onOpenPaste: () => void
   /** Jump straight into a saved story (the "continue reading" shortcut). */
   onOpenStory: (deckId: number, storyId: number) => void
   onListen: () => void
@@ -51,6 +52,7 @@ export function DeckView({
   onStudyFlip,
   onStory,
   onOpenDialogue,
+  onOpenPaste,
   onOpenStory,
   onListen,
   onTranslate,
@@ -346,6 +348,13 @@ export function DeckView({
           onClick={() => onOpenDialogue()}
         >
           ✦ Dialogue
+        </button>
+        <button
+          className="btn"
+          title="Paste any real text (WeChat, articles, menus) to read with Flashy’s dictionary"
+          onClick={onOpenPaste}
+        >
+          Paste text
         </button>
         <button className="btn" onClick={onStory}>
           ✦ Story

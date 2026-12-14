@@ -700,7 +700,8 @@ async function translateStory(
   onMeta?: (m: CallMeta) => void,
 ): Promise<{ translation: string; summary: string }> {
   const langCode = langCodeFor(deck.language)
-  const noun = kind === 'learn' ? 'text' : kind === 'dialogue' ? 'dialogue' : 'story'
+  const noun =
+    kind === 'learn' || kind === 'paste' ? 'text' : kind === 'dialogue' ? 'dialogue' : 'story'
   const chunks = chunkForRewrite(story, langCode, TRANSLATE_CHUNK_WORDS)
 
   const promptFor = (chunk: string) =>
@@ -723,9 +724,11 @@ async function translateStory(
     `Below is a finished ${noun} in ${deck.language}, for a language learner.`,
     kind === 'learn'
       ? `Return "summary": what this text explains, in English, at most ${SUMMARY_MAX_WORDS} words. It is shown to the learner BEFORE they read, so they can spend their attention on the language rather than on working out what is being said. Plain and concrete — the main idea, and the people, places and dates it goes through. No questions, no commentary on the text.`
-      : kind === 'dialogue'
-        ? `Return "summary": the situation and main friction or twist in this dialogue, in English, at most ${SUMMARY_MAX_WORDS} words. It is shown to the learner BEFORE they read, so they know the scene and who is talking. Plain and concrete — who, where, and what complication comes up. No questions, no commentary.`
-        : `Return "summary": the plot of this story in English, at most ${SUMMARY_MAX_WORDS} words. It is shown to the learner BEFORE they read, so they can spend their attention on the language rather than on working out what is happening. Plain and concrete — who, where, what happens — naming the characters. No suspense-building, no questions, no commentary on the story.`,
+      : kind === 'paste'
+        ? `Return "summary": what this text is about, in English, at most ${SUMMARY_MAX_WORDS} words. It is shown to the learner BEFORE they read, so they can spend their attention on the language rather than on working out what is happening. Plain and concrete — who, where, what is being said. No questions, no commentary on the text.`
+        : kind === 'dialogue'
+          ? `Return "summary": the situation and main friction or twist in this dialogue, in English, at most ${SUMMARY_MAX_WORDS} words. It is shown to the learner BEFORE they read, so they know the scene and who is talking. Plain and concrete — who, where, and what complication comes up. No questions, no commentary.`
+          : `Return "summary": the plot of this story in English, at most ${SUMMARY_MAX_WORDS} words. It is shown to the learner BEFORE they read, so they can spend their attention on the language rather than on working out what is happening. Plain and concrete — who, where, what happens — naming the characters. No suspense-building, no questions, no commentary on the story.`,
     `Story:\n${story}`,
   ].join('\n')
 
