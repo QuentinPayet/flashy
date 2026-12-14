@@ -9,8 +9,11 @@ import {
   unsuitableForStory,
   buildGenerateCardsPrompt,
   buildDialogueBrief,
+  buildGlossaryPrompt,
   ZH_SPOKEN_RULES,
   GLOSSARY_CHUNK_WORDS,
+  ZH_GLOSSARY_CHUNK_WORDS,
+  ZH_GLOSSARY_CHUNK_CHARS,
   SIMPLIFY_CHUNK_WORDS,
   groupParagraphs,
   clipWords,
@@ -58,6 +61,45 @@ describe('splitForGlossary', () => {
   it('never returns nothing, whatever it is handed', () => {
     expect(splitForGlossary('', 'id')).toEqual([''])
     expect(splitForGlossary('halo', 'id')).toEqual(['halo'])
+  })
+
+  it('splits Chinese dialogues into smaller character-bounded chunks', () => {
+    const turn = '服务员：不好意思啊帅哥，今天店里人特别多，小程序刚才有点卡，先喝口茶等一会儿。'
+    const dialogue = Array.from({ length: 12 }, () => turn).join('\n\n')
+    const chunks = splitForGlossary(dialogue, 'zh')
+    expect(chunks.length).toBeGreaterThan(2)
+    for (const chunk of chunks) {
+      expect(countWords(chunk, 'zh')).toBeLessThanOrEqual(ZH_GLOSSARY_CHUNK_WORDS)
+      expect(chunk.replace(/\s+/g, '').length).toBeLessThanOrEqual(ZH_GLOSSARY_CHUNK_CHARS)
+    }
+    expect(chunks.join('\n\n')).toBe(dialogue)
+  })
+
+  it('splits a single oversized Chinese paragraph on Chinese punctuation', () => {
+    const sent = '我们刚才在门口扫码取号，结果一直显示网络开小差，不知道里面还有没有空桌！'
+    const bigPara = Array.from({ length: 10 }, () => sent).join('')
+    const chunks = splitForGlossary(bigPara, 'zh')
+    expect(chunks.length).toBeGreaterThan(1)
+    for (const chunk of chunks) {
+      expect(chunk.replace(/\s+/g, '').length).toBeLessThanOrEqual(ZH_GLOSSARY_CHUNK_CHARS)
+    }
+    expect(chunks.join('')).toBe(bigPara)
+  })
+})
+
+describe('buildGlossaryPrompt', () => {
+  it('omits deck words from the prompt and includes Chinese word boundary rules', () => {
+    const prompt = buildGlossaryPrompt({
+      language: 'Chinese',
+      chunk: '服务员：不好意思啊，小程序刚才有点卡。',
+      isExtract: true,
+      characterNames: ['小陈'],
+      alreadyGlossed: ['不好意思'],
+    })
+    expect(prompt).toContain('CHINESE WORD BOUNDARIES')
+    expect(prompt).toContain('SKIP these words')
+    expect(prompt).toContain('小陈')
+    expect(prompt).not.toContain('word bank:')
   })
 })
 

@@ -9,7 +9,7 @@ import {
   type StoryRegister,
 } from './db'
 import { langCodeFor } from './speech'
-import { countWords, tokenizeWords } from './text'
+import { countWords, defKey, splitSentences, tokenizeWords } from './text'
 
 export interface Suggestion {
   word: string
@@ -801,6 +801,18 @@ export function clipWords(text: string, max: number): string {
  *  60-second limit first, and the only thing that shrinks it is covering less
  *  text per call. Lowered from 300 when entries grew an emoji and a root. */
 export const GLOSSARY_CHUNK_WORDS = 250
+export const ZH_GLOSSARY_CHUNK_WORDS = 120
+export const ZH_GLOSSARY_CHUNK_CHARS = 220
+
+function fitsGlossaryChunk(text: string, langCode: string | null): boolean {
+  if (langCode === 'zh') {
+    return (
+      countWords(text, langCode) <= ZH_GLOSSARY_CHUNK_WORDS &&
+      text.replace(/\s+/g, '').length <= ZH_GLOSSARY_CHUNK_CHARS
+    )
+  }
+  return countWords(text, langCode) <= GLOSSARY_CHUNK_WORDS
+}
 
 /** Break a story into pieces small enough to gloss in one call each, preferring
  *  paragraph boundaries, falling back to sentence boundaries for a paragraph
@@ -808,22 +820,26 @@ export const GLOSSARY_CHUNK_WORDS = 250
  *  call. Sense comes from the surrounding sentence, which stays intact either
  *  way, so splitting costs the glossary nothing. */
 export function splitForGlossary(text: string, langCode: string | null): string[] {
+  const sentJoin = langCode === 'zh' ? '' : ' '
   const pieces: string[] = []
   for (const para of text
     .split(/\n\s*\n/)
     .map((p) => p.trim())
     .filter(Boolean)) {
-    if (countWords(para, langCode) <= GLOSSARY_CHUNK_WORDS) {
+    if (fitsGlossaryChunk(para, langCode)) {
       pieces.push(para)
       continue
     }
     let buf = ''
-    for (const sentence of para.split(/(?<=[.!?…”"])\s+/)) {
-      if (buf && countWords(`${buf} ${sentence}`, langCode) > GLOSSARY_CHUNK_WORDS) {
+    for (const raw of splitSentences(para, langCode)) {
+      const sentence = raw.trim()
+      if (!sentence) continue
+      const combined = buf ? `${buf}${sentJoin}${sentence}` : sentence
+      if (buf && !fitsGlossaryChunk(combined, langCode)) {
         pieces.push(buf)
         buf = sentence
       } else {
-        buf = buf ? `${buf} ${sentence}` : sentence
+        buf = combined
       }
     }
     if (buf) pieces.push(buf)
@@ -832,15 +848,48 @@ export function splitForGlossary(text: string, langCode: string | null): string[
   const chunks: string[] = []
   let current = ''
   for (const piece of pieces) {
-    if (current && countWords(`${current}\n\n${piece}`, langCode) > GLOSSARY_CHUNK_WORDS) {
+    const combined = current ? `${current}\n\n${piece}` : piece
+    if (current && !fitsGlossaryChunk(combined, langCode)) {
       chunks.push(current)
       current = piece
     } else {
-      current = current ? `${current}\n\n${piece}` : piece
+      current = combined
     }
   }
   if (current) chunks.push(current)
   return chunks.length > 0 ? chunks : [text]
+}
+
+export function buildGlossaryPrompt(opts: {
+  language: string
+  chunk: string
+  isExtract: boolean
+  characterNames?: string[]
+  alreadyGlossed?: string[]
+}): string {
+  const { language, chunk, isExtract, characterNames = [], alreadyGlossed = [] } = opts
+  const langCode = langCodeFor(language)
+  return [
+    isExtract
+      ? `Below is an EXTRACT from a story in ${language}, written for a language learner who reads it by tapping words for their meanings. Build the lookup glossary for this extract. Other extracts are handled separately — cover only the words below.`
+      : `Below is a finished story in ${language}, written for a language learner who reads it by tapping words for their meanings. Build the lookup glossary for it.`,
+    `Text:\n${chunk}`,
+    `List EVERY distinct word that appears in the text above — content words AND function words (pronouns, prepositions, particles, connectives, numbers, everything), including character names. Use the exact surface form used in the text (keep inflected, conjugated and affixed forms as they appear; do not reduce them to dictionary form). Give each a concise English meaning matching the sense it carries in that sentence, not its most common sense in isolation.`,
+    langCode === 'zh'
+      ? `CHINESE WORD BOUNDARIES — Segment into natural multi-character words and spoken expressions (e.g. 服务员, 不好意思, 小程序, 开小差, 扫码, 取号, 折腾, 基站, 怎么样). NEVER split a multi-character word into individual characters (do NOT list 服 and 务 separately when the text says 服务员). Include a single-character entry ONLY when that character genuinely stands alone as its own word in the sentence (e.g. 我, 的, 了, 啊, 很, 卡).`
+      : '',
+    `The reader must be able to look up any single word of the text and find it here. Do not skip words that seem obvious, and do not add words that do not appear in the text.`,
+    `Set isNew=true for content words (nouns, verbs, adjectives, adverbs), and isNew=false for function words (pronouns, prepositions, particles, connectives, numbers) and personal names${characterNames.length ? ` (${characterNames.join(', ')})` : ''}.`,
+    alreadyGlossed.length > 0
+      ? `SKIP these words — the reader already has them from earlier parts of this story, and an entry for any of them is wasted: ${alreadyGlossed.join(', ')}. Every OTHER word of the text still needs one.`
+      : '',
+    ROMAN_RULE(language, 'every glossary entry'),
+    MEMORY_RULE(language),
+    CASUAL_FORM_RULE(language),
+    FREQ_RULE(language),
+  ]
+    .filter(Boolean)
+    .join('\n')
 }
 
 /** Gloss a finished story: every word of it, in the surface form it appears
@@ -877,40 +926,30 @@ async function glossaryFor(opts: {
   }
   const alreadyGlossed = [...reused.values()].map((e) => e.word)
 
-  const promptFor = (chunk: string) =>
-    [
-      chunks.length > 1
-        ? `Below is an EXTRACT from a story in ${deck.language}, written for a language learner who reads it by tapping words for their meanings. Build the lookup glossary for this extract. Other extracts are handled separately — cover only the words below.`
-        : `Below is a finished story in ${deck.language}, written for a language learner who reads it by tapping words for their meanings. Build the lookup glossary for it.`,
-      `Text:\n${chunk}`,
-      `List EVERY distinct word that appears in the text above — content words AND function words (pronouns, prepositions, particles, connectives, numbers, everything), including character names. Use the exact surface form used in the text (keep inflected, conjugated and affixed forms as they appear; do not reduce them to dictionary form). Give each a concise English meaning matching the sense it carries in that sentence, not its most common sense in isolation.`,
-      langCode === 'zh'
-        ? `CHINESE WORD BOUNDARIES — Segment into natural multi-character words and spoken expressions (e.g. 服务员, 不好意思, 小程序, 开小差, 扫码, 取号, 折腾, 基站, 怎么样). NEVER split a multi-character word into individual characters (do NOT list 服 and 务 separately when the text says 服务员). Include a single-character entry ONLY when that character genuinely stands alone as its own word in the sentence (e.g. 我, 的, 了, 啊, 很, 卡).`
-        : '',
-      `The reader must be able to look up any single word of the text and find it here. Do not skip words that seem obvious, and do not add words that do not appear in the text.`,
-      bankWords.length > 0
-        ? `The learner's word bank: ${bankWords.join(', ')}. Set isNew=true only for content words (nouns, verbs, adjectives, adverbs) outside this bank. Function words are never isNew, and neither are personal names${story.characterNames?.length ? ` (${story.characterNames.join(', ')})` : ''}.`
-        : `Set isNew=true only for content words (nouns, verbs, adjectives, adverbs); function words and personal names are never isNew.`,
-      alreadyGlossed.length > 0
-        ? `SKIP these words — the reader already has them from earlier parts of this story, and an entry for any of them is wasted: ${alreadyGlossed.join(', ')}. Every OTHER word of the text still needs one.`
-        : '',
-      ROMAN_RULE(deck.language, 'every glossary entry'),
-      MEMORY_RULE(deck.language),
-      CASUAL_FORM_RULE(deck.language),
-      FREQ_RULE(deck.language),
-    ]
-      .filter(Boolean)
-      .join('\n')
-
   const metas: CallMeta[] = []
   const lists = await Promise.all(
     chunks.map((chunk, i) =>
-      callGeminiJson<{ glossary: GlossaryEntry[] }>(promptFor(chunk), GLOSSARY_SCHEMA, {
-        label: chunks.length > 1 ? `glossary-${i + 1}/${chunks.length}` : 'glossary',
-        budgetMs: CHUNK_BUDGET_MS,
-        tries: CHUNK_TRIES,
-        onMeta: (m) => metas.push(m),
-      }).then((p) => p.glossary ?? []),
+      callGeminiJson<{ glossary: GlossaryEntry[] }>(
+        buildGlossaryPrompt({
+          language: deck.language,
+          chunk,
+          isExtract: chunks.length > 1,
+          characterNames: story.characterNames,
+          alreadyGlossed,
+        }),
+        GLOSSARY_SCHEMA,
+        {
+          label: chunks.length > 1 ? `glossary-${i + 1}/${chunks.length}` : 'glossary',
+          budgetMs: CHUNK_BUDGET_MS,
+          tries: CHUNK_TRIES,
+          onMeta: (m) => metas.push(m),
+        },
+      )
+        .then((p) => p.glossary ?? [])
+        .catch((e) => {
+          console.warn(`[story] glossary piece ${i + 1}/${chunks.length} failed`, e)
+          return [] as GlossaryEntry[]
+        }),
     ),
   )
 
@@ -927,15 +966,21 @@ async function glossaryFor(opts: {
     passes: chunks.length,
   })
 
-  // First mention of a word wins: the pieces share one bank list, so they agree
-  // about what is new, and the earliest use is the one the reader meets first.
-  // The reused entries go in first — they are the reader's existing wording for
-  // a word they have already met, and a fresh entry would only differ.
+  // First mention of a word wins: the pieces share one text, so they agree,
+  // and the earliest use is the one the reader meets first. Newness is computed
+  // locally against the learner's word bank rather than sending the whole bank
+  // in every prompt.
+  const bankSet = new Set(bankWords.map((w) => defKey(w)).filter(Boolean))
   const merged = new Map<string, GlossaryEntry>(reused)
   for (const list of lists) {
     for (const entry of list) {
       const key = entry.word?.trim().toLowerCase()
-      if (key && !merged.has(key)) merged.set(key, entry)
+      if (key && !merged.has(key)) {
+        merged.set(key, {
+          ...entry,
+          isNew: !!entry.isNew && !bankSet.has(defKey(entry.word)),
+        })
+      }
     }
   }
   return [...merged.values()]
@@ -2259,7 +2304,11 @@ export async function defineWords(opts: {
 
   const parsed = await callGeminiJson<{
     items: ({ word: string } & WordDefinition)[]
-  }>(prompt, DEFINE_MANY_SCHEMA)
+  }>(prompt, DEFINE_MANY_SCHEMA, {
+    label: 'define-words',
+    budgetMs: CHUNK_BUDGET_MS,
+    tries: CHUNK_TRIES,
+  })
   const map = new Map<string, WordDefinition>()
   for (const item of parsed.items ?? []) {
     if (item.word && item.meaning)

@@ -1514,6 +1514,63 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
       })
       await db.stories.update(saved.id, { translation, summary, glossary })
       setStory((cur) => (cur?.id === saved.id ? { ...cur, translation, summary, glossary } : cur))
+
+      // If any glossary chunk dropped words (common near the end of long runs),
+      // top them up automatically in batches so the reader isn't left tapping
+      // words one by one. Best-effort: never fails the main annotation pass.
+      const stragglers = missingDefinitions({ ...saved, glossary }, cards ?? [], langCode)
+      if (stragglers.length > 0) {
+        try {
+          const batches: typeof stragglers[] = []
+          for (let i = 0; i < stragglers.length; i += DEFINE_BATCH) {
+            batches.push(stragglers.slice(i, i + DEFINE_BATCH))
+          }
+          const maps = await Promise.all(
+            batches.map((batch) =>
+              defineWords({
+                deck,
+                words: batch.map(({ word, sentence }) => ({ word, sentence })),
+              }).catch(() => new Map()),
+            ),
+          )
+          const added: SavedStory['glossary'] = []
+          batches.forEach((batch, bi) => {
+            const map = maps[bi]
+            for (const m of batch) {
+              const got = map.get(m.word.trim().toLowerCase())
+              if (got) {
+                added.push({
+                  word: m.word,
+                  meaning: got.meaning,
+                  isNew: got.isContentWord,
+                  roman: got.roman,
+                  emoji: got.emoji,
+                  root: got.root,
+                  rootMeaning: got.rootMeaning,
+                  band: bandOf(got.band),
+                })
+              }
+            }
+          })
+          if (added.length > 0) {
+            const rec = await db.stories.get(saved.id)
+            if (rec) {
+              const seen = new Set((rec.glossary ?? []).map((e) => defKey(e.word)))
+              const fresh = added.filter((e) => {
+                const k = defKey(e.word)
+                return k && !seen.has(k) && seen.add(k)
+              })
+              if (fresh.length > 0) {
+                const fullGlossary = [...(rec.glossary ?? []), ...fresh]
+                await db.stories.update(saved.id, { glossary: fullGlossary })
+                setStory((cur) => (cur?.id === saved.id ? { ...cur, glossary: fullGlossary } : cur))
+              }
+            }
+          }
+        } catch (err) {
+          console.warn('[story] glossary straggler top-up failed', err)
+        }
+      }
     } catch (e) {
       // Nothing is lost: the story is on disk, words resolve on tap, and
       // opening it again tries the whole thing once more.
