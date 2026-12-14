@@ -97,7 +97,11 @@ describe('summarise', () => {
   })
 
   it('reports every table, so a missing one is visible as a zero', () => {
-    expect(summarise(makeBackup()).map((t) => t.name)).toEqual([...TABLES])
+    const names = summarise(makeBackup()).map((t) => t.name)
+    expect(names).toEqual([...TABLES])
+    expect(names).toContain('wordTaps')
+    expect(names).toContain('mnemonics')
+    expect(names).toContain('families')
   })
 
   it('ignores rows whose timestamp is unusable instead of throwing', () => {

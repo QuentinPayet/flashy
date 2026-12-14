@@ -1723,7 +1723,10 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
         // be told to wait mid-sentence. Each word loses the sentence's tune,
         // which is the price of the time to think.
         const gap = wordGapRef.current
-        const pieces = gap > 0 ? text.split(/\s+/).filter(Boolean) : [text]
+        const pieces =
+          gap > 0
+            ? tokenizeWords(text, langCode, storyLexicon).filter((t) => !!defKey(t))
+            : [text]
         for (const [w, piece] of pieces.entries()) {
           if (runRef.current !== my) return
           await speak(piece, { voice, lang: langCode ?? undefined, rate: rateRef.current })

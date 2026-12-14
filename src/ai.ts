@@ -2182,16 +2182,25 @@ export async function generateFamily(opts: {
   meaning?: string
 }): Promise<{ rootMeaning: string; forms: FamilyForm[] }> {
   const { deck, root, meaning } = opts
-  const id = langCodeFor(deck.language) === 'id'
-  const prompt = [
-    `List the word family of the ${deck.language} root "${root}"${meaning ? ` (${meaning})` : ''} for a learner: the words built on it with prefixes, suffixes or both.`,
-    `Only forms in common, everyday use — words a native speaker would actually say or write. Leave out rare, archaic or merely possible forms. Do not include the root itself. Usually 4 to 12 forms; fewer is fine.`,
-    id
-      ? `Include the common casual spoken forms too (e.g. megang for memegang, kepegang for terpegang), in group "casual".`
-      : `Include common casual spoken forms too, in group "casual".`,
-    `For each: "meaning" — a concise English meaning; "group" — doing (active verb), done (passive), accidental (happened without intent / able to), state (being in a state, reflexive or intransitive), thing (a noun for a thing, place, result or tool), person (a noun for a person who does it), mutual (doing it to each other or together), casual, or other; "affix" — what the affixes do, in under 8 plain English words, starting with the affix (e.g. "me-: you do it to something"); "example" — one short, natural everyday sentence using it; "exampleTranslation" — its English.`,
-    `Return "rootMeaning": the root's own concise English meaning.`,
-  ].join('\n')
+  const code = langCodeFor(deck.language)
+  const id = code === 'id'
+  const zh = code === 'zh'
+  const prompt = zh
+    ? [
+        `List the most useful everyday spoken Chinese (口语) compounds and natural chunks built with the character(s) of "${root}"${meaning ? ` (${meaning})` : ''}.`,
+        `Only forms in common, everyday spoken use — words or short phrases a local actually says day to day. Leave out literary, archaic, or rare words. Do not include "${root}" itself. Usually 4 to 10 items.`,
+        `For each: "word" — the Chinese compound or spoken phrase; "meaning" — a concise English meaning; "group" — doing (verb/action), state (adjective/feeling/state), thing (noun/object/concept), person (role/person), casual (colloquial 口语 expression/chunk), or other; "affix" — a concise character breakdown under 8 words (e.g. "靠(rely) + 谱(standard) = reliable"); "example" — one short, natural spoken Mandarin sentence using it; "exampleTranslation" — its English.`,
+        `Return "rootMeaning": the concise English meaning of "${root}".`,
+      ].join('\n')
+    : [
+        `List the word family of the ${deck.language} root "${root}"${meaning ? ` (${meaning})` : ''} for a learner: the words built on it with prefixes, suffixes or both.`,
+        `Only forms in common, everyday use — words a native speaker would actually say or write. Leave out rare, archaic or merely possible forms. Do not include the root itself. Usually 4 to 12 forms; fewer is fine.`,
+        id
+          ? `Include the common casual spoken forms too (e.g. megang for memegang, kepegang for terpegang), in group "casual".`
+          : `Include common casual spoken forms too, in group "casual".`,
+        `For each: "meaning" — a concise English meaning; "group" — doing (active verb), done (passive), accidental (happened without intent / able to), state (being in a state, reflexive or intransitive), thing (a noun for a thing, place, result or tool), person (a noun for a person who does it), mutual (doing it to each other or together), casual, or other; "affix" — what the affixes do, in under 8 plain English words, starting with the affix (e.g. "me-: you do it to something"); "example" — one short, natural everyday sentence using it; "exampleTranslation" — its English.`,
+        `Return "rootMeaning": the root's own concise English meaning.`,
+      ].join('\n')
   const out = await callGeminiJson<{ rootMeaning: string; forms: FamilyForm[] }>(prompt, FAMILY_SCHEMA, {
     label: 'family',
   })
@@ -2660,14 +2669,21 @@ export async function explainSentence(opts: {
   context?: string
 }): Promise<{ translation: string; nuance: string }> {
   const { deck, sentence, context } = opts
-  const isId = langCodeFor(deck.language) === 'id'
+  const code = langCodeFor(deck.language)
+  const isId = code === 'id'
+  const isZh = code === 'zh'
+  const nuanceHint = isId
+    ? 'e.g. spoken particles like kok, sih, lho, dong, deh, padahal, aja; politeness/register; implied emotion; or affix nuance'
+    : isZh
+      ? 'e.g. spoken particles like 嘛, 呗, 呢, 吧, 啊, 倒, 居然; tone/politeness/pushback; or colloquial 口语 phrasing'
+      : 'particles, register, idioms, or phrasing nuance'
   const prompt = [
     `A learner reading a ${deck.language} story tapped a word in this sentence and wants the sentence translated and explained.`,
     context?.trim() ? `Surrounding context:\n${context.trim()}` : '',
     `Target sentence:\n"${sentence.trim()}"`,
     `Return:`,
     `- "translation": natural, idiomatic English translation of the exact target sentence (use the surrounding context only to resolve pronouns and tone).`,
-    `- "nuance": 1–2 concise plain-English sentences explaining what gives this sentence its real flavor or subtext (${isId ? 'e.g. spoken particles like kok, sih, lho, dong, deh, padahal, aja; politeness/register; implied emotion; or affix nuance' : 'particles, register, idioms, or phrasing nuance'}). Return an empty string "" if the sentence is completely literal and straightforward.`,
+    `- "nuance": 1–2 concise plain-English sentences explaining what gives this sentence its real flavor or subtext (${nuanceHint}). Return an empty string "" if the sentence is completely literal and straightforward.`,
   ]
     .filter(Boolean)
     .join('\n')

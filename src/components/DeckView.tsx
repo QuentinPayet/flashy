@@ -133,10 +133,31 @@ export function DeckView({
   async function deleteDeck() {
     if (!confirm(`Delete deck “${deck!.name}” and its ${cards!.length} cards? This cannot be undone.`))
       return
-    await db.cards.where('deckId').equals(deckId).delete()
-    await db.reviews.where('deckId').equals(deckId).delete()
-    await db.blacklist.where('deckId').equals(deckId).delete()
-    await db.decks.delete(deckId)
+    await db.transaction(
+      'rw',
+      [
+        db.decks,
+        db.cards,
+        db.reviews,
+        db.blacklist,
+        db.stories,
+        db.translations,
+        db.wordTaps,
+        db.mnemonics,
+        db.families,
+      ],
+      async () => {
+        await db.cards.where('deckId').equals(deckId).delete()
+        await db.reviews.where('deckId').equals(deckId).delete()
+        await db.blacklist.where('deckId').equals(deckId).delete()
+        await db.stories.where('deckId').equals(deckId).delete()
+        await db.translations.where('deckId').equals(deckId).delete()
+        await db.wordTaps.where('deckId').equals(deckId).delete()
+        await db.mnemonics.where('deckId').equals(deckId).delete()
+        await db.families.where('deckId').equals(deckId).delete()
+        await db.decks.delete(deckId)
+      },
+    )
     onDeleted()
   }
 

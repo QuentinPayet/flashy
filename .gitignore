@@ -33,3 +33,7 @@ dist-ssr
 
 # story-lab output
 .story-lab
+
+# local test audio & personal HSK exports
+podcast-sample.wav
+hsk*-levels-*.csv

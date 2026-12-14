@@ -24,6 +24,9 @@ export const TABLES = [
   'reading',
   'listening',
   'translations',
+  'wordTaps',
+  'mnemonics',
+  'families',
 ] as const
 
 export type TableName = (typeof TABLES)[number]

@@ -22,6 +22,7 @@ import {
   type TableSummary,
 } from '../backup'
 import { APPS_SCRIPT, SHEET_TAB, isAppsScriptUrl, saveToSheet } from '../sheets'
+import { BUILD, buildLabel } from '../build'
 
 async function exportJson() {
   const [decks, cards] = await Promise.all([db.decks.toArray(), db.cards.toArray()])
@@ -52,6 +53,9 @@ const TABLE_LABELS: Record<string, string> = {
   reading: 'Reading log',
   listening: 'Listening log',
   translations: 'Translation sessions',
+  wordTaps: 'Word lookups',
+  mnemonics: 'Mnemonics',
+  families: 'Word families',
 }
 
 function shortDay(ts: number): string {
@@ -470,6 +474,48 @@ export function Options() {
   const settings = useSettings()
   const decks = useLiveQuery(() => db.decks.toArray())
   const blacklist = useLiveQuery(() => db.blacklist.toArray())
+  const [updateBusy, setUpdateBusy] = useState(false)
+  const [updateNote, setUpdateNote] = useState<string | null>(null)
+
+  async function checkUpdate() {
+    if (!('serviceWorker' in navigator)) {
+      window.location.reload()
+      return
+    }
+    setUpdateBusy(true)
+    setUpdateNote(null)
+    try {
+      const reg = await navigator.serviceWorker.getRegistration()
+      if (!reg) {
+        setUpdateNote('No offline worker found — reloading…')
+        window.location.reload()
+        return
+      }
+      await reg.update()
+      if (reg.waiting || reg.installing) {
+        setUpdateNote('New version found — reloading…')
+        const worker = reg.waiting ?? reg.installing
+        let reloaded = false
+        const reload = () => {
+          if (reloaded) return
+          reloaded = true
+          window.location.reload()
+        }
+        navigator.serviceWorker.addEventListener('controllerchange', reload, { once: true })
+        if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' })
+        worker?.addEventListener('statechange', () => {
+          if (worker.state === 'activated') reload()
+        })
+        setTimeout(reload, 1500)
+      } else {
+        setUpdateNote('Already up to date.')
+      }
+    } catch {
+      setUpdateNote('Could not check for updates — check your connection.')
+    } finally {
+      setUpdateBusy(false)
+    }
+  }
 
   return (
     <>
@@ -682,6 +728,18 @@ export function Options() {
           </div>
           <button className="btn small" onClick={exportJson}>
             Export
+          </button>
+        </div>
+        <div className="option-row">
+          <div>
+            <div className="option-name">App version</div>
+            <div className="option-desc">
+              {buildLabel()} · built {new Date(BUILD.builtAt).toLocaleString()}
+            </div>
+            {updateNote && <p className="note">{updateNote}</p>}
+          </div>
+          <button className="btn small" onClick={checkUpdate} disabled={updateBusy}>
+            {updateBusy ? 'Checking…' : 'Check for update'}
           </button>
         </div>
       </section>

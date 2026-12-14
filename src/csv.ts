@@ -5,11 +5,19 @@ export interface ParsedCsv {
   rows: string[][]
 }
 
-export type CardField = 'word' | 'meaning' | 'example' | 'exampleTranslation' | 'notes' | 'skip'
+export type CardField =
+  | 'word'
+  | 'meaning'
+  | 'roman'
+  | 'example'
+  | 'exampleTranslation'
+  | 'notes'
+  | 'skip'
 
 export const CARD_FIELDS: { value: CardField; label: string }[] = [
   { value: 'word', label: 'Word' },
   { value: 'meaning', label: 'Meaning' },
+  { value: 'roman', label: 'Pinyin / Romanization' },
   { value: 'example', label: 'Example sentence' },
   { value: 'exampleTranslation', label: 'Example translation' },
   { value: 'notes', label: 'Notes' },
@@ -28,6 +36,7 @@ export function guessMapping(headers: string[]): CardField[] {
   return headers.map((h) => {
     const l = h.toLowerCase()
     if (/word|term|kata|front|vocab/.test(l)) return 'word'
+    if (/pinyin|roman|romaji|pronun/.test(l)) return 'roman'
     if (/(example|sentence|contoh|kalimat).*(trans|arti|terjemah)/.test(l)) return 'exampleTranslation'
     if (/example|sentence|contoh|kalimat/.test(l)) return 'example'
     if (/meaning|definition|translation|arti|back|english/.test(l)) return 'meaning'

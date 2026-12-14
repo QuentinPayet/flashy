@@ -1,5 +1,7 @@
 .env
 .env.local
 
-# Local test data — never published
+# Local test data & personal exports — never published
 public/__seed
+podcast-sample.wav
+hsk*-levels-*.csv
