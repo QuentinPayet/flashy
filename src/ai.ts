@@ -2755,6 +2755,101 @@ export async function explainSentence(opts: {
   }
 }
 
+export interface ZhCharCompound {
+  word: string
+  pinyin: string
+  meaning: string
+}
+
+export interface ZhCharInfo {
+  char: string
+  pinyin: string
+  meaning: string
+  components: string
+  compounds: ZhCharCompound[]
+}
+
+const DEFINE_ZH_CHARS_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    characters: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          char: { type: 'STRING' },
+          pinyin: { type: 'STRING' },
+          meaning: { type: 'STRING' },
+          components: { type: 'STRING' },
+          compounds: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                word: { type: 'STRING' },
+                pinyin: { type: 'STRING' },
+                meaning: { type: 'STRING' },
+              },
+              required: ['word', 'pinyin', 'meaning'],
+            },
+          },
+        },
+        required: ['char', 'pinyin', 'meaning', 'components', 'compounds'],
+      },
+    },
+  },
+  required: ['characters'],
+}
+
+/** Look up single-character breakdowns (pinyin, core meaning, radical/structure
+ *  components, and everyday spoken compounds) for Chinese characters in one fast call. */
+export async function defineZhCharacters(opts: {
+  word: string
+  chars: string[]
+  sentence?: string
+}): Promise<Map<string, ZhCharInfo>> {
+  const { word, chars, sentence } = opts
+  const uniqueChars = [...new Set(chars.map((c) => c.trim()).filter(Boolean))]
+  if (uniqueChars.length === 0) return new Map()
+  const prompt = [
+    `A Mandarin Chinese learner tapped the word "${word}"${sentence?.trim() ? ` (in "${sentence.trim()}")` : ''} and is swiping through its individual Simplified characters: ${uniqueChars.join(', ')}.`,
+    `For EACH character in [${uniqueChars.join(', ')}], return:`,
+    `- "char": exact single Simplified Chinese character.`,
+    `- "pinyin": tone-marked pinyin (start with its reading in "${word}" when applicable; add one other super common reading in parentheses only if widely used, e.g. "fā (fà: hair)").`,
+    `- "meaning": concise core meanings of this character on its own (3–8 words, semicolon-separated).`,
+    `- "components": short structural/radical cue explaining why it looks/means what it does (e.g. "火 (fire) + 火 (fire) → double heat, inflammation").`,
+    `- "compounds": 3–4 super common everyday spoken (口语) words containing this character, each with "word", "pinyin", and concise English "meaning".`,
+  ].join('\n')
+
+  const parsed = await callGeminiJson<{ characters: ZhCharInfo[] }>(prompt, DEFINE_ZH_CHARS_SCHEMA, {
+    tier: 'fast',
+    effort: 'minimal',
+    label: 'define-zh-chars',
+    budgetMs: 25_000,
+    tries: 2,
+  })
+  const map = new Map<string, ZhCharInfo>()
+  for (const item of parsed.characters ?? []) {
+    const ch = item.char?.trim()
+    if (!ch) continue
+    map.set(ch, {
+      char: ch,
+      pinyin: (item.pinyin ?? '').trim(),
+      meaning: (item.meaning ?? '').trim(),
+      components: (item.components ?? '').trim(),
+      compounds: (item.compounds ?? [])
+        .filter((c) => c.word?.trim() && c.meaning?.trim())
+        .slice(0, 4)
+        .map((c) => ({
+          word: c.word.trim(),
+          pinyin: (c.pinyin ?? '').trim(),
+          meaning: c.meaning.trim(),
+        })),
+    })
+  }
+  return map
+}
+
 export class ApiError extends Error {
   status: number
 

@@ -375,7 +375,7 @@ export function newPer100(
     const key = defKey(tok)
     let kind = cache.get(key)
     if (kind === undefined) {
-      if (!definable(key) || names.has(key)) kind = 'skip'
+      if (!definable(key, langCode) || names.has(key)) kind = 'skip'
       else {
         const match = rootCandidates(key, langCode).find((c) => addedAt.has(c) || ignored.has(c))
         kind =

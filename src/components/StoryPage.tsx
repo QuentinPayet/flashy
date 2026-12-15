@@ -35,6 +35,7 @@ import {
 import {
   defineWord,
   defineWords,
+  defineZhCharacters,
   explainSentence,
   generateMnemonic,
   generateFamily,
@@ -92,6 +93,7 @@ import { buildLexicon, defKey, nameTokens, splitSentences, tokenizeWords, countW
 import { getZhBaseWords, loadZhBaseWords } from '../zhLexicon'
 import { getZhPinyin, loadZhPinyin, type ZhPinyinFn } from '../zhPinyin'
 import { getZhFreq, loadZhFreq, zhRankInfo } from '../zhFreq'
+import { extractHanChars, findRelatedWords, getCachedZhChar, saveCachedZhChars } from '../zhChars'
 import {
   applyGlossaryTones,
   getZhToneResolver,
@@ -273,6 +275,17 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
   // "More". Each word opens with them showing.
   const [sheetMore, setSheetMore] = useState(true)
   useEffect(() => setSheetMore(true), [selected?.word])
+  // Swipeable single-character sub-page inside the Chinese dictionary pop-up
+  // (`0` = full word, `1..N` = unique Han characters in order).
+  const [sheetPage, setSheetPage] = useState(0)
+  const [charInfoVer, setCharInfoVer] = useState(0)
+  const [charBusy, setCharBusy] = useState(false)
+  const [charError, setCharError] = useState('')
+  const sheetTouchRef = useRef<{ x: number; y: number } | null>(null)
+  useEffect(() => {
+    setSheetPage(0)
+    setCharError('')
+  }, [selected?.word])
   // Phone-sized: the width the rest of the app already lays out as mobile.
   const [isPhone, setIsPhone] = useState(() => window.matchMedia(PHONE_QUERY).matches)
   useEffect(() => {
@@ -510,9 +523,9 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     }
   }, [deckKeys, langCode])
 
-  // A word is "new" (highlighted) when neither it nor its root is in the deck —
-  // ground truth from the word bank, not the model's unreliable isNew flag.
-  const isNewWord = (key: string) => !!key && !resolveDeckKey(key)
+  // A word is "new" (highlighted) when it is real definable vocabulary (never
+  // numbers or prices/quantities) and neither it nor its root is in the deck.
+  const isNewWord = (key: string) => !!key && definable(key, langCode) && !resolveDeckKey(key)
 
   // Deck words still in the study rotation. These get their own colour in the
   // text: seeing which words you're mid-way through learning is the whole
@@ -583,6 +596,44 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
   const [familyBusy, setFamilyBusy] = useState<string | null>(null)
   const [familyError, setFamilyError] = useState('')
   useEffect(() => setFamilyRoot(null), [selected?.word])
+
+  const loadCharInfo = useCallback(async (word: string, chars: string[], sentence?: string) => {
+    const missing = chars.filter((ch) => !getCachedZhChar(ch))
+    if (missing.length === 0) return
+    setCharBusy(true)
+    setCharError('')
+    try {
+      const map = await defineZhCharacters({ word, chars: missing, sentence })
+      saveCachedZhChars(map)
+      setCharInfoVer((v) => v + 1)
+    } catch (e) {
+      setCharError(e instanceof Error ? e.message : 'Could not load character breakdown.')
+    } finally {
+      setCharBusy(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (langCode !== 'zh' || !selected || selected.loading || selected.failed || sheetPage <= 0) {
+      return
+    }
+    const chars = extractHanChars(selected.word)
+    if (chars.some((ch) => !getCachedZhChar(ch))) {
+      void loadCharInfo(selected.word, chars, selected.sentence)
+    }
+  }, [langCode, selected, sheetPage, loadCharInfo])
+
+  useEffect(() => {
+    if (!selected || familyRoot || langCode !== 'zh') return
+    const chars = extractHanChars(selected.word)
+    if (chars.length === 0) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowRight') setSheetPage((p) => Math.min(chars.length, p + 1))
+      else if (e.key === 'ArrowLeft') setSheetPage((p) => Math.max(0, p - 1))
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [selected, familyRoot, langCode])
 
   // Daily reading log — ticks only while reading target-language prose;
   // automatically suspends on translation, word family, mnemonic, generation, or note input.
@@ -740,7 +791,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     }
     return map
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cards, cardByKey, story, deckKeys, resolveDeckKey, nameKeys, romanFor])
+  }, [cards, cardByKey, story, deckKeys, resolveDeckKey, nameKeys, romanFor, langCode])
 
   // New words past the common-words list — neither the word nor its root
   // among the 4,000 commonest — are coloured apart (see `StoryColors.rare`):
@@ -1990,7 +2041,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     const key = defKey(token)
     // Bare numerals and symbols are tappable but have nothing to define —
     // never worth a round trip, least of all one that can't be made offline.
-    if (!key || !definable(key)) return
+    if (!key || !/\p{L}/u.test(key)) return
     const display = token.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
     // The deck word this token belongs to (itself or a morphological root).
     const deckKey = resolveDeckKey(key)
@@ -2238,7 +2289,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
       for (const t of row) {
         if (t.wordIdx < 0) continue
         const key = defKey(t.tok)
-        if (!key || seen.has(key) || !definable(key) || nameKeys.has(key)) continue
+        if (!key || seen.has(key) || !definable(key, langCode) || nameKeys.has(key)) continue
         if (!isNewWord(key)) continue
         seen.add(key)
         out.push({ key, word: t.tok })
@@ -2295,7 +2346,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
   const cov = coverage(
     layout.rows.flatMap((row) => row.filter((t) => t.wordIdx >= 0).map((t) => defKey(t.tok))),
     (key): WordKind => {
-      if (!definable(key) || nameKeys.has(key)) return 'skip'
+      if (!definable(key, langCode) || nameKeys.has(key)) return 'skip'
       const deckKey = resolveDeckKey(key)
       if (deckKey === null) return 'new'
       const card = cardByKey.get(deckKey)
@@ -2475,6 +2526,26 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
       !!selectedMnemonic ||
       (selectedIsLeech && !selected.loading && !selected.failed) ||
       selectedAffixes.length > 0)
+
+  const selectedHanChars =
+    langCode === 'zh' && selected && !selected.loading && !selected.failed
+      ? extractHanChars(selected.word)
+      : []
+  const activeChar =
+    sheetPage > 0 && sheetPage <= selectedHanChars.length ? selectedHanChars[sheetPage - 1] : null
+  const activeCharInfo =
+    activeChar && charInfoVer >= 0 ? getCachedZhChar(activeChar) : undefined
+  const activeCharCard = activeChar ? cardByKey.get(activeChar) : undefined
+  const activeCharGlossary = activeChar ? story?.glossary?.find((g) => defKey(g.word) === activeChar) : undefined
+  const activeCharRank = activeChar && zhFreq ? zhRankInfo(zhFreq, activeChar) : null
+  const activeCharPinyin = activeChar
+    ? activeCharInfo?.pinyin || romanFor(activeChar, activeCharCard?.roman ?? activeCharGlossary?.roman)
+    : undefined
+  const activeCharMeaning =
+    activeCharInfo?.meaning || activeCharCard?.meaning || activeCharGlossary?.meaning || ''
+  const activeCharRelated = activeChar
+    ? findRelatedWords(activeChar, selectedKey, cards ?? [], story?.glossary ?? [])
+    : []
 
   // The open story's place in its thread: what came before (for the recap) and
   // whether a next part already exists (which the reader gets a link to).
@@ -4298,41 +4369,68 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
           className={`word-sheet-backdrop${thumb ? ' thumb' : ''}`}
           onClick={() => setSelected(null)}
         >
-          <div className={`word-sheet${thumb ? ' thumb' : ''}`} onClick={(e) => e.stopPropagation()}>
+          <div
+            className={`word-sheet${thumb ? ' thumb' : ''}`}
+            onClick={(e) => e.stopPropagation()}
+            onTouchStart={(e) => {
+              if (selectedHanChars.length === 0 || e.touches.length !== 1) return
+              const t = e.touches[0]
+              sheetTouchRef.current = { x: t.clientX, y: t.clientY }
+            }}
+            onTouchEnd={(e) => {
+              const start = sheetTouchRef.current
+              sheetTouchRef.current = null
+              if (!start || selectedHanChars.length === 0 || e.changedTouches.length !== 1) return
+              const t = e.changedTouches[0]
+              const dx = t.clientX - start.x
+              const dy = t.clientY - start.y
+              if (Math.abs(dx) >= 44 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+                setSheetPage((p) =>
+                  dx < 0 ? Math.min(selectedHanChars.length, p + 1) : Math.max(0, p - 1),
+                )
+              }
+            }}
+          >
             {/* One-handed: the buttons float up the chosen edge, just above
                 the panel, where the thumb already is. A tap anywhere else
                 closes it, as in the normal pop-up. */}
             {thumb && (
               <div className={`thumb-rail ${thumb}`}>
-                {WORD_STATUSES.map((s) => (
-                  <button
-                    key={s.key}
-                    className={`thumb-btn${selectedCard && statusOf(selectedCard) === s.key ? ' on' : ''}`}
-                    title={s.title}
-                    disabled={!selectedCard && !selected.meaning}
-                    onClick={() => {
-                      if (selectedCard) void setCardStatus([selectedCard.id], s.key)
-                      else
-                        void addWord(
-                          selected.word,
-                          selected.meaning,
-                          s.key,
-                          selectedRoman,
-                          selected.emoji,
-                          selected.sentence,
-                          selectedSentenceNote?.translation,
-                        )
-                      setSelected(null)
-                    }}
-                  >
-                    {s.key === 'inStudy' ? 'Study' : s.label}
+                {activeChar ? (
+                  <button className="thumb-btn" onClick={() => setSheetPage(0)}>
+                    ← Word
                   </button>
-                ))}
+                ) : (
+                  WORD_STATUSES.map((s) => (
+                    <button
+                      key={s.key}
+                      className={`thumb-btn${selectedCard && statusOf(selectedCard) === s.key ? ' on' : ''}`}
+                      title={s.title}
+                      disabled={!selectedCard && !selected.meaning}
+                      onClick={() => {
+                        if (selectedCard) void setCardStatus([selectedCard.id], s.key)
+                        else
+                          void addWord(
+                            selected.word,
+                            selected.meaning,
+                            s.key,
+                            selectedRoman,
+                            selected.emoji,
+                            selected.sentence,
+                            selectedSentenceNote?.translation,
+                          )
+                        setSelected(null)
+                      }}
+                    >
+                      {s.key === 'inStudy' ? 'Study' : s.label}
+                    </button>
+                  ))
+                )}
                 {canRead && (
                   <button
                     className="thumb-btn icon"
-                    aria-label={`Pronounce ${selected.word}`}
-                    onClick={() => pronounce(selected.word)}
+                    aria-label={`Pronounce ${activeChar ?? selected.word}`}
+                    onClick={() => pronounce(activeChar ?? selected.word)}
                   >
                     <Icon name="volume" />
                   </button>
@@ -4342,6 +4440,221 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                 </button>
               </div>
             )}
+            {selectedHanChars.length > 0 && (
+              <div className="sheet-tabs" role="tablist" aria-label="Word and single characters">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sheetPage === 0}
+                  className={`sheet-tab${sheetPage === 0 ? ' active' : ''}`}
+                  onClick={() => setSheetPage(0)}
+                >
+                  Word
+                </button>
+                {selectedHanChars.map((ch, idx) => (
+                  <button
+                    key={ch}
+                    type="button"
+                    role="tab"
+                    aria-selected={sheetPage === idx + 1}
+                    className={`sheet-tab char${sheetPage === idx + 1 ? ' active' : ''}`}
+                    onClick={() => setSheetPage(idx + 1)}
+                  >
+                    {ch}
+                  </button>
+                ))}
+                <span className="sheet-swipe-hint">
+                  <button
+                    type="button"
+                    className="sheet-nav-arrow"
+                    disabled={sheetPage <= 0}
+                    aria-label="Previous tab"
+                    onClick={() => setSheetPage((p) => Math.max(0, p - 1))}
+                  >
+                    ‹
+                  </button>
+                  <span>swipe</span>
+                  <button
+                    type="button"
+                    className="sheet-nav-arrow"
+                    disabled={sheetPage >= selectedHanChars.length}
+                    aria-label="Next tab"
+                    onClick={() => setSheetPage((p) => Math.min(selectedHanChars.length, p + 1))}
+                  >
+                    ›
+                  </button>
+                </span>
+              </div>
+            )}
+            {activeChar ? (
+              <div className="char-page">
+                <div className="word-sheet-word">
+                  <span className="char-hero">{activeChar}</span>
+                  {canRead && !thumb && (
+                    <button
+                      className="speak-btn"
+                      title="Pronounce character"
+                      aria-label={`Pronounce ${activeChar}`}
+                      onClick={() => pronounce(activeChar)}
+                    >
+                      <Icon name="volume" />
+                    </button>
+                  )}
+                  {activeCharRank && (
+                    <span
+                      className={`state-pill freq freq-${activeCharRank.band}`}
+                      title={activeCharRank.hint}
+                      aria-label={activeCharRank.hint}
+                    >
+                      {activeCharRank.label}
+                    </span>
+                  )}
+                  {activeCharCard && (
+                    <span className="s-tag added">
+                      {activeCharCard.ignored
+                        ? 'Ignored'
+                        : activeCharCard.known
+                          ? 'Known'
+                          : 'In study'}
+                    </span>
+                  )}
+                </div>
+                {activeCharPinyin && <div className="word-sheet-roman">{activeCharPinyin}</div>}
+                <div className="word-sheet-meaning">
+                  {activeCharMeaning ||
+                    (charBusy ? 'Looking up character breakdown…' : 'Single-character breakdown')}
+                </div>
+                {charError && !activeCharInfo && (
+                  <div className="char-error-row">
+                    <span className="note error-note">{charError}</span>
+                    <button
+                      type="button"
+                      className="btn small"
+                      onClick={() =>
+                        void loadCharInfo(selected.word, selectedHanChars, selected.sentence)
+                      }
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+                {activeCharInfo?.components && (
+                  <div className="char-components">{activeCharInfo.components}</div>
+                )}
+                {activeCharInfo && activeCharInfo.compounds.length > 0 && (
+                  <div className="char-section">
+                    <div className="char-section-label">Common spoken words</div>
+                    <div className="char-word-list">
+                      {activeCharInfo.compounds.map((comp) => {
+                        const card = cardByKey.get(defKey(comp.word))
+                        const dotCls = card
+                          ? card.ignored
+                            ? 'ignored'
+                            : card.known
+                              ? 'known'
+                              : 'study'
+                          : 'new'
+                        return (
+                          <button
+                            key={comp.word}
+                            type="button"
+                            className="char-word-row"
+                            onClick={() => pronounce(comp.word)}
+                          >
+                            <i className={`char-dot ${dotCls}`} />
+                            <span className="char-word-text">
+                              {comp.word.split(activeChar).map((part, pi, arr) => (
+                                <span key={pi}>
+                                  {part}
+                                  {pi < arr.length - 1 && (
+                                    <span className="char-hl">{activeChar}</span>
+                                  )}
+                                </span>
+                              ))}
+                            </span>
+                            {comp.pinyin && <span className="char-word-pinyin">{comp.pinyin}</span>}
+                            <span className="char-word-meaning">{comp.meaning}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+                {activeCharRelated.length > 0 && (
+                  <div className="char-section">
+                    <div className="char-section-label">In your deck &amp; story</div>
+                    <div className="char-word-list">
+                      {activeCharRelated.map((rel) => {
+                        const dotCls =
+                          rel.status === 'known'
+                            ? 'known'
+                            : rel.status === 'inStudy'
+                              ? 'study'
+                              : 'new'
+                        const relPinyin = romanFor(rel.word, rel.roman)
+                        return (
+                          <button
+                            key={rel.word}
+                            type="button"
+                            className="char-word-row"
+                            onClick={() => pronounce(rel.word)}
+                          >
+                            <i className={`char-dot ${dotCls}`} />
+                            <span className="char-word-text">
+                              {rel.word.split(activeChar).map((part, pi, arr) => (
+                                <span key={pi}>
+                                  {part}
+                                  {pi < arr.length - 1 && (
+                                    <span className="char-hl">{activeChar}</span>
+                                  )}
+                                </span>
+                              ))}
+                            </span>
+                            {relPinyin && <span className="char-word-pinyin">{relPinyin}</span>}
+                            <span className="char-word-meaning">{rel.meaning}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+                {!thumb && (
+                  <div className="word-sheet-actions">
+                    <button
+                      type="button"
+                      className="btn small"
+                      onClick={() => setSheetPage(0)}
+                    >
+                      ← {selected.word}
+                    </button>
+                    {!activeCharCard && activeCharMeaning && (
+                      <button
+                        type="button"
+                        className="btn small primary"
+                        onClick={() =>
+                          void addWord(
+                            activeChar,
+                            activeCharMeaning,
+                            'inStudy',
+                            activeCharPinyin,
+                          )
+                        }
+                      >
+                        Add {activeChar}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn small ghost"
+                      onClick={() => setSelected(null)}
+                    >
+                      Close
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
             <div className="word-sheet-word">
               {selected.emoji && (
                 <span className="word-sheet-emoji" aria-hidden="true">
@@ -4457,7 +4770,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
             )}
             {/* The whole family of the word's root, in a panel of its own so
                 the pop-up stays short. */}
-            {selectedRoot && definable(selectedRoot) && (
+            {selectedRoot && definable(selectedRoot, langCode) && (
               <button
                 className="word-sheet-family-link"
                 onClick={() =>
@@ -4590,6 +4903,8 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                   Close
                 </button>
               </div>
+            )}
+              </>
             )}
           </div>
         </div>

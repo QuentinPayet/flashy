@@ -1,7 +1,7 @@
 import type { BankPoint } from '../../stats'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { formatDuration } from '../../time'
-import { formatBankDay, formatHour, useColumnPick } from './chartUtils'
+import { clampSelection, formatBankDay, formatHour, useColumnPick } from './chartUtils'
 
 const RANGES: { days: number | 'all'; label: string }[] = [
   { days: 7, label: '7d' },
@@ -79,17 +79,19 @@ export function BarChart({
   const W = 600
   const H = 120
   const gap = data.length > 120 ? 0.5 : 3
-  const barW = (W - gap * (data.length - 1)) / data.length
   const { sel, ref, pick } = useColumnPick(data.length)
+  if (data.length === 0) return null
+  const barW = (W - gap * (data.length - 1)) / data.length
+  const picked = sel !== null && sel < data.length ? data[sel] : undefined
 
   return (
     <div className="chart-wrap">
       <div className="line-readout">
-        {sel === null ? (
+        {picked === undefined || sel === null ? (
           <span className="line-readout-hint">{hint ?? 'Tap the chart to read a day'}</span>
         ) : (
           <span className="line-readout-total">
-            {describe ? describe(sel, data[sel]) : String(data[sel])}
+            {describe ? describe(sel, picked) : String(picked)}
           </span>
         )}
       </div>
@@ -161,9 +163,10 @@ export function StackedBarChart<K extends string>({
   const W = 600
   const H = 120
   const gap = series.length > 120 ? 0.5 : 3
-  const barW = (W - gap * (series.length - 1)) / series.length
   const { sel, ref, pick } = useColumnPick(series.length)
-  const point = sel === null ? null : series[sel]
+  if (series.length === 0) return null
+  const barW = (W - gap * (series.length - 1)) / series.length
+  const point = sel !== null && sel < series.length ? series[sel] : null
 
   return (
     <div className="chart-wrap">
@@ -264,14 +267,21 @@ const PIPELINE: { key: keyof BankPoint; label: string; color: string }[] = [
 export function PipelineChart({ series, today }: { series: BankPoint[]; today: number }) {
   const [sel, setSel] = useState<number | null>(null)
   const svgRef = useRef<SVGSVGElement>(null)
+  const n = series.length
+
+  useEffect(() => {
+    setSel(null)
+  }, [n])
+
+  if (n === 0) return null
+
   const W = 600
   const H = 140
   const pad = 8
   const max = Math.max(...series.map((p) => p.total), 1)
-  const n = series.length
   const x = (i: number) => (n === 1 ? W / 2 : (i / (n - 1)) * W)
   const y = (v: number) => H - pad - (v / max) * (H - 2 * pad)
-  const cur = sel ?? n - 1
+  const cur = clampSelection(sel, n) ?? n - 1
   const point = series[cur]
 
   // Cumulative upper edge of each band, bottom band first.
@@ -284,6 +294,7 @@ export function PipelineChart({ series, today }: { series: BankPoint[]; today: n
     const el = svgRef.current
     if (!el || n < 2) return
     const rect = el.getBoundingClientRect()
+    if (rect.width <= 0) return
     const frac = (clientX - rect.left) / rect.width
     setSel(Math.max(0, Math.min(n - 1, Math.round(frac * (n - 1)))))
   }
@@ -349,6 +360,7 @@ export function Heatmap({
   for (let i = 0; i < days.length; i += 7) weeks.push(days.slice(i, i + 7))
   const activeDays = days.filter((d) => d.reviews > 0 || d.seconds > 0).length
   const [sel, setSel] = useState<number | null>(null)
+  if (days.length === 0) return null
   const picked = sel === null ? null : days.find((d) => d.day === sel)
 
   return (
@@ -410,7 +422,7 @@ export function Heatmap({
 export function HourChart({ hours }: { hours: { hour: number; count: number; pass: number }[] }) {
   const max = Math.max(...hours.map((h) => h.count), 1)
   const [sel, setSel] = useState<number | null>(null)
-  const picked = sel === null ? null : hours[sel]
+  const picked = sel !== null && sel >= 0 && sel < hours.length ? hours[sel] : null
   return (
     <div className="chart-wrap">
       <div className="line-readout">

@@ -143,6 +143,7 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
   const rangeText =
     range === 'all' ? `since ${shortDate(stats.windowStart)}` : `in the last ${range} days`
   const rangeStart = range === 'all' ? shortDate(stats.windowStart) : `${range}d ago`
+  const chartKey = `${effectiveScope.kind}:${effectiveScope.kind === 'language' ? effectiveScope.language : effectiveScope.kind === 'deck' ? effectiveScope.deckId : 'all'}:${range}`
   const studyDeckId =
     effectiveScope.kind === 'deck'
       ? effectiveScope.deckId
@@ -346,12 +347,16 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
             </span>
           </div>
           <BarChart
+            key={`read-${chartKey}`}
             data={stats.readWordsCumulative}
             labelStart={rangeStart}
             labelEnd="today"
-            describe={(i, v) =>
-              `${formatBankDay(stats.days[i], stats.today)} · ${stats.readWordsSeries[i].toLocaleString()} read that day · ${v.toLocaleString()} in total`
-            }
+            describe={(i, v) => {
+              const day = stats.days[i]
+              const dayWords = stats.readWordsSeries[i] ?? 0
+              if (day === undefined) return ''
+              return `${formatBankDay(day, stats.today)} · ${dayWords.toLocaleString()} read that day · ${v.toLocaleString()} in total`
+            }}
           />
           <p className="note">
             Your running total of story words read. Words count as you scroll, once per story —
@@ -372,11 +377,15 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
           </div>
           {stats.weeklySpeed.length >= 2 ? (
             <BarChart
+              key={`speed-${chartKey}`}
               data={stats.weeklySpeed.map((w) => w.wpm)}
               labelStart={`week of ${shortDate(stats.weeklySpeed[0].weekStart)}`}
               labelEnd="this week"
               hint="Tap the chart to read a week"
-              describe={(i, v) => `Week of ${shortDate(stats.weeklySpeed[i].weekStart)} · ${v} words a minute`}
+              describe={(i, v) => {
+                const w = stats.weeklySpeed[i]
+                return w ? `Week of ${shortDate(w.weekStart)} · ${v} words a minute` : ''
+              }}
             />
           ) : null}
           <p className="note">
@@ -399,13 +408,14 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
             <span className="eyebrow-note">new words in every 100, one bar per story</span>
           </div>
           <BarChart
+            key={`ease-${chartKey}`}
             data={stats.storyEase.map((e) => e.newPer100)}
             labelStart={shortDate(stats.storyEase[0].story.createdAt)}
             labelEnd={shortDate(stats.storyEase[stats.storyEase.length - 1].story.createdAt)}
             hint="Tap the chart to read a story"
             describe={(i, v) => {
               const e = stats.storyEase[i]
-              return `${e.story.title} · ${shortDate(e.story.createdAt)} · ${v} new in every 100 words`
+              return e ? `${e.story.title} · ${shortDate(e.story.createdAt)} · ${v} new in every 100 words` : ''
             }}
           />
           <p className="note">
@@ -463,9 +473,12 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
       <section className="dash-section">
         <div className="eyebrow">Activity · {stats.heatLong ? rangeText : 'last 12 weeks'}</div>
         <Heatmap
+          key={`heat-${chartKey}`}
           days={stats.heatmap}
           today={stats.today}
-          labelStart={stats.heatLong ? shortDate(stats.heatmap[0].day) : undefined}
+          labelStart={
+            stats.heatLong && stats.heatmap.length > 0 ? shortDate(stats.heatmap[0].day) : undefined
+          }
         />
       </section>
 
@@ -476,7 +489,7 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
           Word bank · the learning pipeline
           {scoped && <span className="eyebrow-note">{stats.scopeLabel}</span>}
         </div>
-        <PipelineChart series={stats.bankSeries} today={stats.today} />
+        <PipelineChart key={`pipe-${chartKey}`} series={stats.bankSeries} today={stats.today} />
         {stats.historyDays < 2 && (
           <p className="note">
             History fills in once a day as snapshots are recorded for {scoped ? stats.scopeLabel : 'your decks'}.
@@ -492,12 +505,15 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
           </span>
         </div>
         <BarChart
+          key={`added-${chartKey}`}
           data={stats.addedSeries}
           labelStart={rangeStart}
           labelEnd="today"
-          describe={(i, v) =>
-            `${formatBankDay(stats.days[i], stats.today)} · ${v} ${v === 1 ? 'word' : 'words'} added`
-          }
+          describe={(i, v) => {
+            const day = stats.days[i]
+            if (day === undefined) return ''
+            return `${formatBankDay(day, stats.today)} · ${v} ${v === 1 ? 'word' : 'words'} added`
+          }}
         />
         {stats.projection && (
           <p className="note">
@@ -518,6 +534,7 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
           </span>
         </div>
         <StackedBarChart
+          key={`grades-${chartKey}`}
           series={stats.gradeSeries}
           keys={GRADES}
           labels={GRADES.map((g) => GRADE_LABEL[g])}
@@ -558,6 +575,7 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
           </span>
         </div>
         <StackedBarChart
+          key={`time-${chartKey}`}
           series={stats.timeSeries}
           keys={['study', 'read', 'listen'] as const}
           labels={['reviewing', 'reading', 'listening']}
@@ -600,14 +618,16 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
           </span>
         </div>
         <BarChart
+          key={`forecast-${chartKey}`}
           data={stats.forecast.map((d) => d.count)}
           labelStart="today"
           labelEnd="in 30d"
           accent
           hint="Tap the chart to read a day"
-          describe={(i, v) =>
-            `${formatBankDay(stats.forecast[i].day, stats.today)} · ${v} ${v === 1 ? 'card' : 'cards'} due`
-          }
+          describe={(i, v) => {
+            const f = stats.forecast[i]
+            return f ? `${formatBankDay(f.day, stats.today)} · ${v} ${v === 1 ? 'card' : 'cards'} due` : ''
+          }}
         />
       </section>
 

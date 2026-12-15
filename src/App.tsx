@@ -260,7 +260,7 @@ export default function App() {
           Flashy
         </button>
         <nav className="nav">
-          {navLink('decks', 'Decks')}
+          {navLink('decks', 'Home')}
           {navLink('dashboard', 'Dashboard')}
           {navLink('options', 'Options')}
         </nav>
@@ -286,6 +286,17 @@ export default function App() {
           <DeckList
             onOpen={(deckId) => setRoute({ name: 'deck', deckId })}
             onOpenStory={(deckId, storyId) => setRoute({ name: 'story', deckId, storyId })}
+            onStudy={(deckId) => setRoute({ name: 'study-srs', deckId })}
+            onNewStory={(deckId) => setRoute({ name: 'story', deckId })}
+            onNewDialogue={(deckId) => {
+              setStoryDraft({ deckId, kind: 'dialogue' })
+              setRoute({ name: 'story', deckId })
+            }}
+            onOpenPaste={(deckId) => {
+              setStoryDraft({ deckId, kind: 'paste' })
+              setRoute({ name: 'story', deckId })
+            }}
+            onDashboard={() => setRoute({ name: 'dashboard' })}
           />
         </div>
       )}
