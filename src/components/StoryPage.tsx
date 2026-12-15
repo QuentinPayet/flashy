@@ -91,6 +91,7 @@ import { familySections, listFamily, type FamilyList, type FamilyStatus } from '
 import { buildLexicon, defKey, nameTokens, splitSentences, tokenizeWords, countWords } from '../text'
 import { getZhBaseWords, loadZhBaseWords } from '../zhLexicon'
 import { getZhPinyin, loadZhPinyin, type ZhPinyinFn } from '../zhPinyin'
+import { getZhFreq, loadZhFreq, zhRankInfo } from '../zhFreq'
 import { storyColorVars } from '../storyColors'
 import { explainAffixes } from '../affixes'
 import { useSettings, saveSettings } from '../useSettings'
@@ -381,6 +382,17 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
       live = false
     }
   }, [langCode, zhPinyin])
+  const [zhFreq, setZhFreq] = useState<Map<string, number> | null>(() => getZhFreq())
+  useEffect(() => {
+    if (langCode !== 'zh' || zhFreq) return
+    let live = true
+    void loadZhFreq().then((map) => {
+      if (live) setZhFreq(map)
+    })
+    return () => {
+      live = false
+    }
+  }, [langCode, zhFreq])
   const romanFor = useCallback(
     (word: string, roman?: string): string | undefined => {
       const explicit = roman?.trim()
@@ -2322,6 +2334,11 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
   // (another language, or still loading) it is the dictionary's own estimate.
   const selectedFreq = ((): { band: number; label: string; hint: string } | undefined => {
     if (!selected || selected.isName) return undefined
+    if (langCode === 'zh' && zhFreq) {
+      if (selected.loading || selected.failed) return undefined
+      const info = zhRankInfo(zhFreq, selected.word)
+      if (info) return info
+    }
     if (commonEntries.length > 0) {
       if (selected.loading || selected.failed) return undefined
       const hit = rankOf(commonIndex, selected.word, langCode, selected.root)

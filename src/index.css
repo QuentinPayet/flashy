@@ -2568,6 +2568,7 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
   font-size: 20px;
   font-weight: 700;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   margin-bottom: 6px;
