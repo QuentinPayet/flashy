@@ -1,10 +1,16 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db'
+import { langCodeFor } from '../speech'
 import { useSettings } from '../useSettings'
 import { formatAgo, formatDuration } from '../time'
+import { getZhBaseWords, loadZhBaseWords } from '../zhLexicon'
 import { type Range, type Stats, compute } from './dashboard/compute'
-import { CLEAN_READING_FROM } from './dashboard/progress'
+import {
+  CLEAN_READING_FROM,
+  type DashboardScope,
+  groupDecksByLanguage,
+} from './dashboard/progress'
 import {
   BarChart,
   Heatmap,
@@ -18,6 +24,25 @@ import {
 } from './dashboard/charts'
 import { formatBankDay, formatHour } from './dashboard/chartUtils'
 import { MATURE_DAYS } from '../stats'
+
+const SCOPE_KEY = 'flashy:dash-scope'
+
+function loadScope(): DashboardScope {
+  try {
+    const raw = localStorage.getItem(SCOPE_KEY)
+    if (!raw) return { kind: 'all' }
+    const parsed = JSON.parse(raw)
+    if (parsed?.kind === 'language' && typeof parsed.language === 'string') {
+      return { kind: 'language', language: parsed.language }
+    }
+    if (parsed?.kind === 'deck' && typeof parsed.deckId === 'number') {
+      return { kind: 'deck', deckId: parsed.deckId }
+    }
+  } catch {
+    /* ignore corrupt storage */
+  }
+  return { kind: 'all' }
+}
 
 const GRADES = ['again', 'hard', 'good', 'easy'] as const
 const GRADE_LABEL: Record<(typeof GRADES)[number], string> = {
@@ -47,7 +72,17 @@ interface Props {
 export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) {
   const settings = useSettings()
   const [range, setRange] = useState<Range>(30)
-  const [deckFilter, setDeckFilter] = useState<number | 'all'>('all')
+  const [scope, setScope] = useState<DashboardScope>(loadScope)
+  const [zhBaseWords, setZhBaseWords] = useState<Set<string> | null>(() => getZhBaseWords())
+
+  function selectScope(next: DashboardScope) {
+    setScope(next)
+    try {
+      localStorage.setItem(SCOPE_KEY, JSON.stringify(next))
+    } catch {
+      /* ignore storage failure */
+    }
+  }
 
   const data = useLiveQuery(async () => {
     const [cards, reviews, decks, snapshots, stories, reading, listening] = await Promise.all([
@@ -62,52 +97,138 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
     return { cards, reviews, decks, snapshots, stories, reading, listening }
   })
 
-  const stats = useMemo(() => (data ? compute(data, range, deckFilter) : null), [
-    data,
-    range,
-    deckFilter,
-  ])
+  const hasZh = !!data?.decks.some((d) => langCodeFor(d.language) === 'zh')
+  useEffect(() => {
+    if (!hasZh || zhBaseWords) return
+    let live = true
+    void loadZhBaseWords().then((w) => {
+      if (live) setZhBaseWords(w)
+    })
+    return () => {
+      live = false
+    }
+  }, [hasZh, zhBaseWords])
+
+  const effectiveScope: DashboardScope = useMemo(() => {
+    if (!data) return scope
+    if (scope.kind === 'deck' && !data.decks.some((d) => d.id === scope.deckId)) {
+      return { kind: 'all' }
+    }
+    if (
+      scope.kind === 'language' &&
+      !groupDecksByLanguage(data.decks).some((g) => g.key === scope.language)
+    ) {
+      return { kind: 'all' }
+    }
+    return scope
+  }, [data, scope])
+
+  const stats = useMemo(
+    () => (data ? compute(data, range, effectiveScope, zhBaseWords) : null),
+    [data, range, effectiveScope, zhBaseWords],
+  )
 
   if (!data || !stats) return null
   const { decks } = data
-  const scoped = deckFilter !== 'all'
-  const deckName = scoped ? decks.find((d) => d.id === deckFilter)?.name : null
+  const scoped = stats.scoped
+  const activeGroup =
+    effectiveScope.kind === 'language'
+      ? stats.languageGroups.find((g) => g.key === effectiveScope.language)
+      : effectiveScope.kind === 'deck'
+        ? stats.languageGroups.find((g) => g.decks.some((d) => d.id === effectiveScope.deckId))
+        : undefined
+
   // How the chosen range reads in a sentence, and under the first bar of a
   // chart. Every number that depends on the range says which one it is.
   const rangeText =
     range === 'all' ? `since ${shortDate(stats.windowStart)}` : `in the last ${range} days`
   const rangeStart = range === 'all' ? shortDate(stats.windowStart) : `${range}d ago`
+  const studyDeckId =
+    effectiveScope.kind === 'deck'
+      ? effectiveScope.deckId
+      : (stats.topDueDeckId ?? stats.deckRows[0]?.deck.id)
 
   return (
     <>
       <div className="page-head">
-        <h1>Dashboard</h1>
+        <h1>
+          Dashboard
+          {scoped && <span className="scope-tag">{stats.scopeLabel}</span>}
+        </h1>
       </div>
 
-      {decks.length > 1 && (
-        <div className="filter-chips">
-          <button
-            className={`filter-chip${deckFilter === 'all' ? ' active' : ''}`}
-            onClick={() => setDeckFilter('all')}
-          >
-            All decks
-          </button>
-          {decks.map((d) => (
-            <button
-              key={d.id}
-              className={`filter-chip${deckFilter === d.id ? ' active' : ''}`}
-              onClick={() => setDeckFilter(d.id)}
-            >
-              {d.name}
-            </button>
-          ))}
-        </div>
-      )}
+      <div className="dash-controls">
+        {stats.languageGroups.length > 1 ? (
+          <>
+            <div className="filter-chips">
+              <button
+                className={`filter-chip${effectiveScope.kind === 'all' ? ' active' : ''}`}
+                onClick={() => selectScope({ kind: 'all' })}
+              >
+                All
+              </button>
+              {stats.languageGroups.map((g) => {
+                const isActive = activeGroup?.key === g.key
+                return (
+                  <button
+                    key={g.key}
+                    className={`filter-chip${isActive ? ' active' : ''}`}
+                    onClick={() => selectScope({ kind: 'language', language: g.key })}
+                  >
+                    {g.label}
+                  </button>
+                )
+              })}
+            </div>
+            {activeGroup && activeGroup.decks.length > 1 && (
+              <div className="filter-chips sub">
+                <button
+                  className={`filter-chip${effectiveScope.kind === 'language' ? ' active' : ''}`}
+                  onClick={() => selectScope({ kind: 'language', language: activeGroup.key })}
+                >
+                  All {activeGroup.label}
+                </button>
+                {activeGroup.decks.map((d) => (
+                  <button
+                    key={d.id}
+                    className={`filter-chip${effectiveScope.kind === 'deck' && effectiveScope.deckId === d.id ? ' active' : ''}`}
+                    onClick={() => selectScope({ kind: 'deck', deckId: d.id })}
+                  >
+                    {d.name}
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        ) : (
+          decks.length > 1 && (
+            <div className="filter-chips">
+              <button
+                className={`filter-chip${effectiveScope.kind === 'all' ? ' active' : ''}`}
+                onClick={() => selectScope({ kind: 'all' })}
+              >
+                All decks
+              </button>
+              {decks.map((d) => (
+                <button
+                  key={d.id}
+                  className={`filter-chip${effectiveScope.kind === 'deck' && effectiveScope.deckId === d.id ? ' active' : ''}`}
+                  onClick={() => selectScope({ kind: 'deck', deckId: d.id })}
+                >
+                  {d.name}
+                </button>
+              ))}
+            </div>
+          )
+        )}
+
+        <RangeBar value={range} onChange={setRange} />
+      </div>
 
       <TodayCard
         stats={stats}
         goal={settings.dailyGoal}
-        deckId={scoped ? (deckFilter as number) : stats.topDueDeckId}
+        deckId={studyDeckId}
         onStudy={onStudy}
         onDrill={onDrill}
       />
@@ -154,7 +275,62 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
         />
       </div>
 
-      <RangeBar value={range} onChange={setRange} />
+      {/* ---------- by language comparison ---------- */}
+
+      {!scoped && stats.languageSummaries.length > 1 && (
+        <section className="dash-section">
+          <div className="eyebrow">
+            By language
+            <span className="eyebrow-note">tap a language to drill down</span>
+          </div>
+          <div className="lang-compare-grid">
+            {stats.languageSummaries.map((l) => (
+              <button
+                key={l.key}
+                type="button"
+                className="lang-card"
+                onClick={() => selectScope({ kind: 'language', language: l.key })}
+              >
+                <div className="lang-card-head">
+                  <span className="lang-card-name">{l.label}</span>
+                  <span className="lang-card-meta">
+                    {l.streak > 0 && <span className="lang-card-streak">🔥 {l.streak}d</span>}
+                    <span className="lang-card-arrow">Filter →</span>
+                  </span>
+                </div>
+                <div className="lang-card-stats">
+                  <div className="lang-card-metric">
+                    <strong>
+                      {l.known.toLocaleString()} / {l.cards.toLocaleString()}
+                    </strong>
+                    <span>known / words</span>
+                  </div>
+                  <div className="lang-card-metric">
+                    <strong>{l.readWordsInRange.toLocaleString()}</strong>
+                    <span>read {range === 'all' ? 'in all' : `${range}d`} · {l.readWordsTotal.toLocaleString()} total</span>
+                  </div>
+                  <div className="lang-card-metric">
+                    <strong>{l.speed ? `${l.speed.wpm} wpm` : '—'}</strong>
+                    <span>reading speed</span>
+                  </div>
+                  <div className="lang-card-metric">
+                    <strong>{formatDuration(l.timeInRange)}</strong>
+                    <span>time {range === 'all' ? 'total' : `${range}d`}</span>
+                  </div>
+                  <div className="lang-card-metric">
+                    <strong>{l.stories}</strong>
+                    <span>{l.stories === 1 ? 'story' : 'stories'}</span>
+                  </div>
+                  <div className="lang-card-metric">
+                    <strong>{l.dueNow} due</strong>
+                    <span>{l.retention !== null ? `${l.retention}% remembered` : 'no reviews'}</span>
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* ---------- reading ---------- */}
 
@@ -182,6 +358,8 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
             re-reading one doesn't count it again.
             {stats.wordsTrackedFrom !== null &&
               ` Counting began on ${shortDate(stats.wordsTrackedFrom)}; anything read before then isn't included.`}
+            {scoped && stats.estimatedLegacyReading &&
+              ' Earlier reading days logged before per-deck tracking started are split using the stories opened those days.'}
           </p>
 
           <div className="eyebrow" style={{ marginTop: '1.25rem' }}>
@@ -208,6 +386,8 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
             It only uses days from {shortDate(CLEAN_READING_FROM)}, when the reading clock started
             ignoring time you weren't actually reading. Days spent re-reading old stories pull it
             down a little.
+            {!scoped && stats.hasMultipleLanguages &&
+              ' Multiple languages are combined here — pick a language above to see its own reading speed.'}
           </p>
         </section>
       )}
@@ -233,6 +413,8 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
             when it was written, so it shows how hard it was for you then. Under 5 in 100 reads
             comfortably; above 10, most readers lose the thread. The difficulty you pick for a
             story moves this too.
+            {!scoped && stats.hasMultipleLanguages &&
+              ' Multiple languages are combined here — pick a language above to see its own difficulty curve.'}
           </p>
         </section>
       )}
@@ -289,18 +471,18 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
 
       {/* ---------- growth ---------- */}
 
-      {!scoped && (
-        <section className="dash-section">
-          <div className="eyebrow">Word bank · the learning pipeline</div>
-          <PipelineChart series={stats.bankSeries} today={stats.today} />
-          {stats.historyDays < 2 && (
-            <p className="note">
-              History is recorded once a day from the first time you opened the app — this fills in
-              as you keep coming back.
-            </p>
-          )}
-        </section>
-      )}
+      <section className="dash-section">
+        <div className="eyebrow">
+          Word bank · the learning pipeline
+          {scoped && <span className="eyebrow-note">{stats.scopeLabel}</span>}
+        </div>
+        <PipelineChart series={stats.bankSeries} today={stats.today} />
+        {stats.historyDays < 2 && (
+          <p className="note">
+            History fills in once a day as snapshots are recorded for {scoped ? stats.scopeLabel : 'your decks'}.
+          </p>
+        )}
+      </section>
 
       <section className="dash-section">
         <div className="eyebrow">
@@ -331,7 +513,8 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
         <div className="eyebrow">
           Reviews per day
           <span className="eyebrow-note">
-            {stats.reviewsInRange} answers · {stats.activeDays} active days
+            {stats.reviewsInRange} answers · {stats.reviewDaysInRange} review{' '}
+            {stats.reviewDaysInRange === 1 ? 'day' : 'days'}
           </span>
         </div>
         <StackedBarChart
@@ -396,7 +579,12 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
         </div>
         <p className="note">
           Review time is estimated from the gaps between your answers; reading and listening are
-          timed directly. Time isn't split per deck.
+          timed directly.
+          {scoped && ` Scoped to ${stats.scopeLabel}.`}
+          {scoped && stats.estimatedLegacyReading &&
+            ' Earlier reading days logged before per-deck tracking started are split using the stories opened those days.'}
+          {scoped && stats.unattributedTimeSecs > 0 &&
+            ` ${formatDuration(stats.unattributedTimeSecs)} of older multi-deck time could not be assigned to one deck.`}
         </p>
       </section>
 
@@ -536,58 +724,12 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
 
       {/* ---------- decks ---------- */}
 
-      {decks.length > 1 && (
-        <section className="dash-section">
-          <div className="eyebrow">Decks</div>
-          <div className="deck-table-wrap">
-            <table className="deck-table">
-              <thead>
-                <tr>
-                  <th>Deck</th>
-                  <th>Words</th>
-                  <th>Known</th>
-                  <th>Due</th>
-                  <th>7d</th>
-                  <th>Retention</th>
-                  <th>Last studied</th>
-                </tr>
-              </thead>
-              <tbody>
-                {stats.deckRows.map((r) => (
-                  <tr
-                    key={r.deck.id}
-                    onClick={() => onOpenDeck?.(r.deck.id)}
-                    className={onOpenDeck ? 'clickable' : undefined}
-                  >
-                    <td>
-                      <span className="deck-cell-name">{r.deck.name}</span>
-                      <span className="deck-cell-lang">{r.deck.language}</span>
-                    </td>
-                    <td>{r.cards}</td>
-                    <td>
-                      {r.cards > 0 ? `${Math.round((r.known / r.cards) * 100)}%` : '—'}
-                      <span className="cell-sub">{r.known}</span>
-                    </td>
-                    <td className={r.dueNow > 0 ? 'hot' : undefined}>{r.dueNow || '—'}</td>
-                    <td>{r.reviews7d || '—'}</td>
-                    <td>{r.retention === null ? '—' : `${r.retention}%`}</td>
-                    <td>{r.lastStudied === null ? 'never' : formatAgo(r.lastStudied)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {stats.languages.length > 1 && (
-            <div className="state-legend">
-              {stats.languages.map((l) => (
-                <span key={l.language}>
-                  <strong>{l.language}</strong> · {l.cards} {l.cards === 1 ? 'word' : 'words'},{' '}
-                  {l.known} known
-                </span>
-              ))}
-            </div>
-          )}
-        </section>
+      {stats.deckRows.length > 1 && (
+        <DeckTableSection
+          rows={stats.deckRows}
+          languages={!scoped ? stats.languages : []}
+          onOpenDeck={onOpenDeck}
+        />
       )}
 
       {/* ---------- records & gaps ---------- */}
@@ -632,97 +774,46 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
 
       <details className="dash-more">
         <summary>More</summary>
-      {stats.byHour.some((h) => h.count > 0) && (
-        <section className="dash-section">
-          <div className="eyebrow">
-            When you study
-            {stats.bestHour !== null && (
-              <span className="eyebrow-note">
-                sharpest around {formatHour(stats.bestHour.hour)} · {stats.bestHour.accuracy}%
-                correct
-              </span>
-            )}
-          </div>
-          <HourChart hours={stats.byHour} />
-        </section>
-      )}
-
-      {decks.length === 1 && (
-        <section className="dash-section">
-          <div className="eyebrow">Decks</div>
-          <div className="deck-table-wrap">
-            <table className="deck-table">
-              <thead>
-                <tr>
-                  <th>Deck</th>
-                  <th>Words</th>
-                  <th>Known</th>
-                  <th>Due</th>
-                  <th>7d</th>
-                  <th>Retention</th>
-                  <th>Last studied</th>
-                </tr>
-              </thead>
-              <tbody>
-                {stats.deckRows.map((r) => (
-                  <tr
-                    key={r.deck.id}
-                    onClick={() => onOpenDeck?.(r.deck.id)}
-                    className={onOpenDeck ? 'clickable' : undefined}
-                  >
-                    <td>
-                      <span className="deck-cell-name">{r.deck.name}</span>
-                      <span className="deck-cell-lang">{r.deck.language}</span>
-                    </td>
-                    <td>{r.cards}</td>
-                    <td>
-                      {r.cards > 0 ? `${Math.round((r.known / r.cards) * 100)}%` : '—'}
-                      <span className="cell-sub">{r.known}</span>
-                    </td>
-                    <td className={r.dueNow > 0 ? 'hot' : undefined}>{r.dueNow || '—'}</td>
-                    <td>{r.reviews7d || '—'}</td>
-                    <td>{r.retention === null ? '—' : `${r.retention}%`}</td>
-                    <td>{r.lastStudied === null ? 'never' : formatAgo(r.lastStudied)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {stats.languages.length > 1 && (
-            <div className="state-legend">
-              {stats.languages.map((l) => (
-                <span key={l.language}>
-                  <strong>{l.language}</strong> · {l.cards} {l.cards === 1 ? 'word' : 'words'},{' '}
-                  {l.known} known
+        {stats.byHour.some((h) => h.count > 0) && (
+          <section className="dash-section">
+            <div className="eyebrow">
+              When you study
+              {stats.bestHour !== null && (
+                <span className="eyebrow-note">
+                  sharpest around {formatHour(stats.bestHour.hour)} · {stats.bestHour.accuracy}%
+                  correct
                 </span>
+              )}
+            </div>
+            <HourChart hours={stats.byHour} />
+          </section>
+        )}
+
+        {stats.deckRows.length === 1 && (
+          <DeckTableSection rows={stats.deckRows} languages={[]} onOpenDeck={onOpenDeck} />
+        )}
+
+        {stats.gaps.length > 0 && (
+          <section className="dash-section">
+            <div className="eyebrow">
+              Card gaps
+              <span className="eyebrow-note">missing fields worth filling in</span>
+            </div>
+            <div className="gap-row">
+              {stats.gaps.map((g) => (
+                <div className="gap-chip" key={g.label}>
+                  <span className="gap-count">{g.count}</span>
+                  <span className="gap-label">{g.label}</span>
+                </div>
               ))}
             </div>
-          )}
-        </section>
-      )}
-
-      {stats.gaps.length > 0 && (
-        <section className="dash-section">
-          <div className="eyebrow">
-            Card gaps
-            <span className="eyebrow-note">missing fields worth filling in</span>
-          </div>
-          <div className="gap-row">
-            {stats.gaps.map((g) => (
-              <div className="gap-chip" key={g.label}>
-                <span className="gap-count">{g.count}</span>
-                <span className="gap-label">{g.label}</span>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
+          </section>
+        )}
       </details>
 
       {stats.allReviews.length === 0 && (
         <p className="note">
-          No reviews recorded yet — most of this fills in as you study{deckName ? ` ${deckName}` : ''}.
+          No reviews recorded yet — most of this fills in as you study{scoped ? ` ${stats.scopeLabel}` : ''}.
         </p>
       )}
     </>
@@ -730,6 +821,74 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
 }
 
 // ------------------------------------------------------------------ pieces
+
+function DeckTableSection({
+  rows,
+  languages,
+  onOpenDeck,
+}: {
+  rows: Stats['deckRows']
+  languages: Stats['languages']
+  onOpenDeck?: (deckId: number) => void
+}) {
+  return (
+    <section className="dash-section">
+      <div className="eyebrow">Decks</div>
+      <div className="deck-table-wrap">
+        <table className="deck-table">
+          <thead>
+            <tr>
+              <th>Deck</th>
+              <th>Words</th>
+              <th>Known</th>
+              <th>Due</th>
+              <th>7d</th>
+              <th>Retention</th>
+              <th>Stories</th>
+              <th>Read</th>
+              <th>Last studied</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr
+                key={r.deck.id}
+                onClick={() => onOpenDeck?.(r.deck.id)}
+                className={onOpenDeck ? 'clickable' : undefined}
+              >
+                <td>
+                  <span className="deck-cell-name">{r.deck.name}</span>
+                  <span className="deck-cell-lang">{r.deck.language}</span>
+                </td>
+                <td>{r.cards}</td>
+                <td>
+                  {r.cards > 0 ? `${Math.round((r.known / r.cards) * 100)}%` : '—'}
+                  <span className="cell-sub">{r.known}</span>
+                </td>
+                <td className={r.dueNow > 0 ? 'hot' : undefined}>{r.dueNow || '—'}</td>
+                <td>{r.reviews7d || '—'}</td>
+                <td>{r.retention === null ? '—' : `${r.retention}%`}</td>
+                <td>{r.stories || '—'}</td>
+                <td>{r.wordsRead > 0 ? r.wordsRead.toLocaleString() : '—'}</td>
+                <td>{r.lastStudied === null ? 'never' : formatAgo(r.lastStudied)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {languages.length > 1 && (
+        <div className="state-legend">
+          {languages.map((l) => (
+            <span key={l.language}>
+              <strong>{l.language}</strong> · {l.cards} {l.cards === 1 ? 'word' : 'words'},{' '}
+              {l.known} known
+            </span>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
 
 function TodayCard({
   stats,

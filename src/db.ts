@@ -56,15 +56,24 @@ export interface Card {
   lastReview?: number // timestamp ms
 }
 
-/** A once-a-day count of the whole word bank, so growth can be charted over
- *  time (the live tables only hold the current state). Keyed by `day`. */
-export interface Snapshot {
-  day: number // start-of-day timestamp (ms)
+export interface BankCounts {
   total: number
   new: number
   learning: number
   review: number
   known: number
+}
+
+export interface DeckReading {
+  seconds: number
+  words?: number
+}
+
+/** A once-a-day count of the whole word bank, so growth can be charted over
+ *  time (the live tables only hold the current state). Keyed by `day`. */
+export interface Snapshot extends BankCounts {
+  day: number // start-of-day timestamp (ms)
+  byDeck?: Record<number, BankCounts>
 }
 
 /** Time and volume of story reading on a given day. Keyed by `day`. */
@@ -75,12 +84,14 @@ export interface ReadingLog {
    *  `SavedStory.wordsRead`), so re-reading doesn't inflate it. Absent on rows
    *  logged before this was tracked. */
   words?: number
+  byDeck?: Record<number, DeckReading>
 }
 
 /** Seconds spent in the Listen player on a given day. Keyed by `day`. */
 export interface ListeningLog {
   day: number // start-of-day timestamp (ms)
   seconds: number
+  byDeck?: Record<number, number>
 }
 
 export interface Review {
@@ -792,34 +803,84 @@ export async function recordWordTap(deckId: number, key: string): Promise<void> 
   })
 }
 
-/** Update a day's reading log without clobbering the field the other writer
- *  owns — the timer sets `seconds` outright, the scroll tracker adds words. */
+/** Update a day's reading log atomically without clobbering sibling decks or
+ *  losing words/seconds across deck switches mid-day. */
 export function bumpReading(
   day: number,
-  patch: { seconds?: number; addWords?: number },
+  patch: { deckId?: number; addSeconds?: number; addWords?: number },
 ): Promise<void> {
+  const addSecs = Math.max(0, patch.addSeconds ?? 0)
+  const addWords = Math.max(0, patch.addWords ?? 0)
   return db.transaction('rw', db.reading, async () => {
     const row = await db.reading.get(day)
+    const nextByDeck: Record<number, DeckReading> | undefined =
+      patch.deckId !== undefined
+        ? {
+            ...(row?.byDeck ?? {}),
+            [patch.deckId]: {
+              seconds: (row?.byDeck?.[patch.deckId]?.seconds ?? 0) + addSecs,
+              words: (row?.byDeck?.[patch.deckId]?.words ?? 0) + addWords,
+            },
+          }
+        : row?.byDeck
     await db.reading.put({
       day,
-      seconds: patch.seconds ?? row?.seconds ?? 0,
-      words: (row?.words ?? 0) + (patch.addWords ?? 0),
+      seconds: (row?.seconds ?? 0) + addSecs,
+      words: (row?.words ?? 0) + addWords,
+      ...(nextByDeck ? { byDeck: nextByDeck } : {}),
     })
   })
+}
+
+/** Update a day's listening log atomically with per-deck breakdown. */
+export function bumpListening(day: number, deckId: number, addSeconds: number): Promise<void> {
+  const add = Math.max(0, addSeconds)
+  if (add <= 0) return Promise.resolve()
+  return db.transaction('rw', db.listening, async () => {
+    const row = await db.listening.get(day)
+    const nextByDeck = {
+      ...(row?.byDeck ?? {}),
+      [deckId]: (row?.byDeck?.[deckId] ?? 0) + add,
+    }
+    await db.listening.put({
+      day,
+      seconds: (row?.seconds ?? 0) + add,
+      byDeck: nextByDeck,
+    })
+  })
+}
+
+function summarizeBank(cards: Card[]): BankCounts {
+  return {
+    total: cards.length,
+    new: cards.filter((c) => inRotation(c) && c.state === 'new').length,
+    learning: cards.filter((c) => inRotation(c) && c.state === 'learning').length,
+    review: cards.filter((c) => inRotation(c) && c.state === 'review').length,
+    known: cards.filter((c) => c.known).length,
+  }
 }
 
 /** Record (or refresh) today's word-bank snapshot. Idempotent — one row per
  *  day, overwritten with the latest counts each time it runs. */
 export async function recordDailySnapshot(): Promise<void> {
   // Ignored words aren't vocabulary — they never enter the bank counts.
-  const cards = (await db.cards.toArray()).filter((c) => !c.ignored)
+  const [rawCards, decks] = await Promise.all([db.cards.toArray(), db.decks.toArray()])
+  const cards = rawCards.filter((c) => !c.ignored)
+  const grouped = new Map<number, Card[]>()
+  for (const d of decks) grouped.set(d.id, [])
+  for (const c of cards) {
+    const list = grouped.get(c.deckId)
+    if (list) list.push(c)
+    else grouped.set(c.deckId, [c])
+  }
+  const byDeck: Record<number, BankCounts> = {}
+  for (const [id, list] of grouped) {
+    byDeck[id] = summarizeBank(list)
+  }
   await db.snapshots.put({
     day: startOfToday(),
-    total: cards.length,
-    new: cards.filter((c) => inRotation(c) && c.state === 'new').length,
-    learning: cards.filter((c) => inRotation(c) && c.state === 'learning').length,
-    review: cards.filter((c) => inRotation(c) && c.state === 'review').length,
-    known: cards.filter((c) => c.known).length,
+    ...summarizeBank(cards),
+    byDeck,
   })
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useDeck } from '../useDeck'
-import { db, inRotation } from '../db'
+import { bumpListening, inRotation } from '../db'
 import { useFlushLoop } from '../useFlushLoop'
 import { startOfToday } from '../time'
 import { Icon } from './Icon'
@@ -139,19 +139,23 @@ function Waveform({ playing }: { playing: boolean }) {
   )
 }
 
-/** Log seconds spent actually playing audio, so the dashboard can show
- *  listening alongside reviewing and reading. Mirrors the story read timer:
- *  tick while playing, flush the running total periodically and on unmount. */
-function useListeningTimer(playing: boolean) {
+/** Log seconds spent actually playing audio, attributed per deck, so the
+ *  dashboard can segregate listening time by language and deck. */
+function useListeningTimer(deckId: number, playing: boolean) {
   const dayRef = useRef(startOfToday())
-  const baseRef = useRef(0)
+  const deckIdRef = useRef(deckId)
   const sessRef = useRef(0)
+  const persistedRef = useRef(0)
 
   useEffect(() => {
-    db.listening.get(dayRef.current).then((r) => {
-      baseRef.current = r?.seconds ?? 0
-    })
-  }, [])
+    if (deckIdRef.current !== deckId) {
+      const delta = sessRef.current - persistedRef.current
+      if (delta > 0) void bumpListening(dayRef.current, deckIdRef.current, delta)
+      deckIdRef.current = deckId
+      sessRef.current = 0
+      persistedRef.current = 0
+    }
+  }, [deckId])
 
   useEffect(() => {
     if (!playing) return
@@ -160,8 +164,10 @@ function useListeningTimer(playing: boolean) {
   }, [playing])
 
   useFlushLoop(() => {
-    if (sessRef.current > 0) {
-      db.listening.put({ day: dayRef.current, seconds: baseRef.current + sessRef.current })
+    const delta = sessRef.current - persistedRef.current
+    if (delta > 0) {
+      persistedRef.current += delta
+      void bumpListening(dayRef.current, deckIdRef.current, delta)
     }
     // Same midnight rollover as the reading timer: the mounted day goes stale
     // once the clock passes midnight, and everything after would pile onto it.
@@ -169,10 +175,7 @@ function useListeningTimer(playing: boolean) {
     if (today !== dayRef.current) {
       dayRef.current = today
       sessRef.current = 0
-      baseRef.current = 0
-      void db.listening.get(today).then((r) => {
-        baseRef.current = r?.seconds ?? 0
-      })
+      persistedRef.current = 0
     }
   })
 }
@@ -217,7 +220,7 @@ export function ListenPage({ deckId, onExit }: Props) {
     [],
   )
 
-  useListeningTimer(playing)
+  useListeningTimer(deckId, playing)
 
   function saveOptions(patch: Partial<ListenOptions>) {
     setOptions((prev) => {

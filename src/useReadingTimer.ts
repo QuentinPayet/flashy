@@ -161,22 +161,23 @@ const ACTIVITY_EVENTS = ['scroll', 'wheel', 'pointerdown', 'touchstart', 'keydow
  *  capped at `IDLE_GRACE_MS` when timing out into `idle`. */
 export function useReadingTimer(
   active: boolean,
-  opts: { readingAloud?: boolean; suspended?: boolean } = {},
+  opts: { deckId?: number; readingAloud?: boolean; suspended?: boolean } = {},
 ): ReadingTimer {
+  const deckId = opts.deckId
   const readingAloud = !!opts.readingAloud
   const suspended = !!opts.suspended
 
   const [baseSecs, setBaseSecs] = useState(0)
   const [displaySecs, setDisplaySecs] = useState(0)
-  // Words already banked in today's log row; the open story's unbanked gain
-  // is added on top at render time.
+  // Words already banked in today's log row for the active deck; the open
+  // story's unbanked gain is added on top at render time.
   const [baseWords, setBaseWords] = useState(0)
   const [paused, setPaused] = useState(false)
   const [idle, setIdle] = useState(false)
 
   const dayRef = useRef(startOfToday())
-  const baseRef = useRef(0)
-  baseRef.current = baseSecs
+  const deckIdRef = useRef<number | undefined>(deckId)
+  const persistedSecsRef = useRef(0)
   const clockRef = useRef<ClockState>(initialClockState())
 
   // `high` is the mark already banked for this story, `seen` the best reached
@@ -211,19 +212,53 @@ export function useReadingTimer(
     setDisplaySecs(Math.floor(displayMs(next, now) / 1000))
   }
 
-  useEffect(() => {
-    db.reading.get(dayRef.current).then((r) => {
-      setBaseSecs(r?.seconds ?? 0)
-      setBaseWords(r?.words ?? 0)
-    })
-  }, [])
+  const readBase = (r: { seconds?: number; words?: number; byDeck?: Record<number, { seconds: number; words?: number }> } | undefined, id: number | undefined) => {
+    if (id !== undefined) {
+      return {
+        secs: r?.byDeck?.[id]?.seconds ?? 0,
+        words: r?.byDeck?.[id]?.words ?? 0,
+      }
+    }
+    return { secs: r?.seconds ?? 0, words: r?.words ?? 0 }
+  }
 
   const persistConfirmedSeconds = () => {
     const confirmedSecs = Math.floor(clockRef.current.confirmedMs / 1000)
-    if (confirmedSecs > 0) {
-      void bumpReading(dayRef.current, { seconds: baseRef.current + confirmedSecs })
+    const delta = confirmedSecs - persistedSecsRef.current
+    if (delta > 0) {
+      persistedSecsRef.current += delta
+      void bumpReading(dayRef.current, { deckId: deckIdRef.current, addSeconds: delta })
     }
   }
+
+  useEffect(() => {
+    // If deck changed, settle & flush any unpersisted seconds to the previous deck first.
+    if (deckIdRef.current !== deckId) {
+      const now = Date.now()
+      const settled = clockTick(clockRef.current, makeEnv(now, { active: false }))
+      const delta = Math.floor(settled.confirmedMs / 1000) - persistedSecsRef.current
+      if (delta > 0) {
+        void bumpReading(dayRef.current, { deckId: deckIdRef.current, addSeconds: delta })
+      }
+      deckIdRef.current = deckId
+      persistedSecsRef.current = 0
+      syncFromClock(initialClockState(), now)
+      setBaseSecs(0)
+      setBaseWords(0)
+    }
+    const targetDay = dayRef.current
+    let live = true
+    void db.reading.get(targetDay).then((r) => {
+      if (!live || dayRef.current !== targetDay || deckIdRef.current !== deckId) return
+      const b = readBase(r, deckId)
+      setBaseSecs(b.secs)
+      setBaseWords(b.words)
+    })
+    return () => {
+      live = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deckId])
 
   // The app can live across midnight for days — a PWA is rarely relaunched —
   // so check the calendar day before persisting anything.
@@ -232,18 +267,21 @@ export function useReadingTimer(
     if (today === dayRef.current) return
     const now = Date.now()
     const settled = clockTick(clockRef.current, makeEnv(now, { active: false }))
-    const confirmedSecs = Math.floor(settled.confirmedMs / 1000)
-    if (confirmedSecs > 0) {
-      void bumpReading(dayRef.current, { seconds: baseRef.current + confirmedSecs })
+    const delta = Math.floor(settled.confirmedMs / 1000) - persistedSecsRef.current
+    if (delta > 0) {
+      void bumpReading(dayRef.current, { deckId: deckIdRef.current, addSeconds: delta })
     }
     dayRef.current = today
-    baseRef.current = 0
+    persistedSecsRef.current = 0
     syncFromClock(initialClockState(), now)
     setBaseSecs(0)
     setBaseWords(0)
+    const targetDeck = deckIdRef.current
     void db.reading.get(today).then((r) => {
-      setBaseSecs(r?.seconds ?? 0)
-      setBaseWords(r?.words ?? 0)
+      if (dayRef.current !== today || deckIdRef.current !== targetDeck) return
+      const b = readBase(r, targetDeck)
+      setBaseSecs(b.secs)
+      setBaseWords(b.words)
     })
   }
 
@@ -259,7 +297,7 @@ export function useReadingTimer(
     const mark = seenRef.current
     highRef.current = mark
     void db.stories.update(id, { wordsRead: mark })
-    void bumpReading(dayRef.current, { addWords: gained })
+    void bumpReading(dayRef.current, { deckId: deckIdRef.current, addWords: gained })
     setBaseWords((w) => w + gained)
   }
 

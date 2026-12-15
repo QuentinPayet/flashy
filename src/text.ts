@@ -227,10 +227,10 @@ export function splitSentences(text: string, langCode: string | null): string[] 
   return text.match(/[^.!?…]+[.!?…]*\s*/gu) ?? (text.trim() ? [text] : [])
 }
 
-/** Number of words in a text — segmentation-aware, so Thai counts words, not
+/** Number of words in a text — segmentation-aware, so Thai/Chinese count words, not
  *  space-separated phrases. */
-export function countWords(text: string, langCode: string | null): number {
+export function countWords(text: string, langCode: string | null, lexicon?: WordLexicon): number {
   let n = 0
-  for (const tok of tokenizeWords(text, langCode)) if (defKey(tok)) n++
+  for (const tok of tokenizeWords(text, langCode, lexicon)) if (defKey(tok)) n++
   return n
 }

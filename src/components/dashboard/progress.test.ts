@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import type { Card, ReadingLog, SavedStory } from '../../db'
+import type { Card, Deck, ListeningLog, ReadingLog, SavedStory, Snapshot } from '../../db'
 import { nextDay, startOfDay } from '../../time'
 import {
   CLEAN_READING_FROM,
   daysBetween,
+  groupDecksByLanguage,
   inceptionDay,
   newPer100,
   readingSpeed,
+  scopeListeningLogs,
+  scopeReadingLogs,
+  scopeSnapshots,
   storyEase,
   weeklySpeed,
   wordsTrackedFrom,
@@ -35,21 +39,21 @@ describe('inceptionDay', () => {
   }
 
   it('starts all decks at the oldest thing on record', () => {
-    expect(inceptionDay(raw, 'all', TODAY)).toBe(day(2026, 7, 1))
+    expect(inceptionDay(raw, null, TODAY)).toBe(day(2026, 7, 1))
   })
 
   it('starts one deck at its own creation, ignoring reading', () => {
-    expect(inceptionDay(raw, 1, TODAY)).toBe(day(2026, 7, 10))
-    expect(inceptionDay(raw, 2, TODAY)).toBe(day(2026, 9, 1))
+    expect(inceptionDay(raw, new Set([1]), TODAY)).toBe(day(2026, 7, 10))
+    expect(inceptionDay(raw, new Set([2]), TODAY)).toBe(day(2026, 9, 1))
   })
 
   it('moves earlier for cards older than their deck', () => {
     const r = { ...raw, cards: [card('a', day(2026, 8, 20), { deckId: 2 })] }
-    expect(inceptionDay(r, 2, TODAY)).toBe(day(2026, 8, 20))
+    expect(inceptionDay(r, new Set([2]), TODAY)).toBe(day(2026, 8, 20))
   })
 
   it('is today when there is nothing yet', () => {
-    expect(inceptionDay({ decks: [], cards: [], reviews: [], reading: [] }, 'all', TODAY)).toBe(TODAY)
+    expect(inceptionDay({ decks: [], cards: [], reviews: [], reading: [] }, null, TODAY)).toBe(TODAY)
   })
 })
 
@@ -132,6 +136,119 @@ describe('newPer100', () => {
     expect(ease.map((e) => [e.story.id, e.newPer100])).toEqual([
       [1, 50],
       [2, 0],
+    ])
+  })
+})
+
+describe('dashboard scoping helpers', () => {
+  const decks: Deck[] = [
+    { id: 1, name: 'Indo Core', language: 'Indonesian', createdAt: day(2026, 8, 1) },
+    { id: 2, name: 'Chinese Oral', language: 'Chinese', createdAt: day(2026, 11, 1) },
+    { id: 3, name: 'Mandarin News', language: 'Mandarin', createdAt: day(2026, 11, 5) },
+  ]
+
+  it('groups decks by canonical language code', () => {
+    const groups = groupDecksByLanguage(decks)
+    expect(groups.map((g) => [g.key, g.decks.map((d) => d.id)])).toEqual([
+      ['id', [1]],
+      ['zh', [2, 3]],
+    ])
+  })
+
+  it('segregates reading logs across explicit byDeck, single-deck legacy, multi-deck story split, and unattributed legacy', () => {
+    const stories: SavedStory[] = [
+      story('indo', day(2026, 9, 1), { id: 10, deckId: 1, wordsRead: 300, lastOpenedAt: day(2026, 11, 3) }),
+      story('zh', day(2026, 11, 3), { id: 11, deckId: 2, wordsRead: 100 }),
+    ]
+    const reading: ReadingLog[] = [
+      // Legacy day when only deck 1 had stories -> 100% deck 1, exact (not estimated)
+      { day: day(2026, 9, 2), seconds: 300, words: 450 },
+      // Legacy day when both decks had stories & both touched that day -> 3:1 proportional split
+      { day: day(2026, 11, 3), seconds: 400, words: 400 },
+      // Legacy day when multiple decks had stories, none opened -> unattributed
+      { day: day(2026, 11, 4), seconds: 120, words: 0 },
+      // Modern day with explicit per-deck split -> exact
+      {
+        day: day(2026, 11, 6),
+        seconds: 500,
+        words: 700,
+        byDeck: {
+          1: { seconds: 200, words: 250 },
+          2: { seconds: 300, words: 450 },
+        },
+      },
+    ]
+
+    const idRes = scopeReadingLogs(reading, new Set([1]), decks, stories)
+    expect(idRes.estimatedLegacy).toBe(true)
+    expect(idRes.unattributedSecs).toBe(120)
+    expect(idRes.rows).toEqual([
+      { day: day(2026, 9, 2), seconds: 300, words: 450 },
+      { day: day(2026, 11, 3), seconds: 300, words: 300 },
+      { day: day(2026, 11, 6), seconds: 200, words: 250 },
+    ])
+
+    const zhRes = scopeReadingLogs(reading, new Set([2, 3]), decks, stories)
+    expect(zhRes.estimatedLegacy).toBe(true)
+    expect(zhRes.unattributedSecs).toBe(120)
+    expect(zhRes.rows).toEqual([
+      { day: day(2026, 11, 3), seconds: 100, words: 100 },
+      { day: day(2026, 11, 6), seconds: 300, words: 450 },
+    ])
+  })
+
+  it('segregates listening logs cleanly', () => {
+    const listening: ListeningLog[] = [
+      // Only deck 1 existed -> attributed to deck 1
+      { day: day(2026, 9, 10), seconds: 180 },
+      // Multi-deck without byDeck -> unattributed
+      { day: day(2026, 11, 4), seconds: 90 },
+      // Explicit byDeck -> exact
+      { day: day(2026, 11, 6), seconds: 240, byDeck: { 1: 60, 2: 180 } },
+    ]
+    const zh = scopeListeningLogs(listening, new Set([2, 3]), decks)
+    expect(zh.unattributedSecs).toBe(90)
+    expect(zh.rows).toEqual([{ day: day(2026, 11, 6), seconds: 180 }])
+
+    const id = scopeListeningLogs(listening, new Set([1]), decks)
+    expect(id.unattributedSecs).toBe(90)
+    expect(id.rows).toEqual([
+      { day: day(2026, 9, 10), seconds: 180 },
+      { day: day(2026, 11, 6), seconds: 60 },
+    ])
+  })
+
+  it('segregates snapshots using byDeck and excludes multi-deck legacy snapshots', () => {
+    const cards: Card[] = [
+      card('kopi', day(2026, 9, 1), { deckId: 1 }),
+      card('茶', day(2026, 11, 1), { deckId: 2 }),
+    ]
+    const snapshots: Snapshot[] = [
+      // Legacy snapshot when only deck 1 had cards -> kept for deck 1, excluded for zh
+      { day: day(2026, 9, 5), total: 10, new: 2, learning: 3, review: 2, known: 3 },
+      // Legacy snapshot when both deck 1 & deck 2 had cards -> excluded from both scopes
+      { day: day(2026, 11, 2), total: 110, new: 10, learning: 10, review: 10, known: 80 },
+      // Explicit byDeck snapshot -> summed cleanly for each scope
+      {
+        day: day(2026, 11, 6),
+        total: 150,
+        new: 15,
+        learning: 10,
+        review: 15,
+        known: 110,
+        byDeck: {
+          1: { total: 50, new: 5, learning: 5, review: 10, known: 30 },
+          2: { total: 100, new: 10, learning: 5, review: 5, known: 80 },
+        },
+      },
+    ]
+
+    expect(scopeSnapshots(snapshots, new Set([1]), cards)).toEqual([
+      { day: day(2026, 9, 5), total: 10, new: 2, learning: 3, review: 2, known: 3 },
+      { day: day(2026, 11, 6), total: 50, new: 5, learning: 5, review: 10, known: 30 },
+    ])
+    expect(scopeSnapshots(snapshots, new Set([2, 3]), cards)).toEqual([
+      { day: day(2026, 11, 6), total: 100, new: 10, learning: 5, review: 5, known: 80 },
     ])
   })
 })

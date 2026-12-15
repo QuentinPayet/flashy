@@ -540,6 +540,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     loading ||
     inInput
   const timer = useReadingTimer(!!story, {
+    deckId,
     readingAloud: reading,
     suspended: readingSuspended,
   })
