@@ -286,7 +286,6 @@ export default function App() {
           <DeckList
             onOpen={(deckId) => setRoute({ name: 'deck', deckId })}
             onOpenStory={(deckId, storyId) => setRoute({ name: 'story', deckId, storyId })}
-            onStudy={(deckId) => setRoute({ name: 'study-srs', deckId })}
             onNewStory={(deckId) => setRoute({ name: 'story', deckId })}
             onNewDialogue={(deckId) => {
               setStoryDraft({ deckId, kind: 'dialogue' })

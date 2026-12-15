@@ -1,51 +1,22 @@
 import { describe, expect, it } from 'vitest'
-import { buildLanguageHomeSummaries } from './homeSummary'
+import { buildLanguageHomeSummaries, HOME_CHART_DAYS } from './homeSummary'
 import { CLEAN_READING_FROM } from './dashboard/progress'
 import { DAY, prevDay, startOfDay } from '../time'
 
-const NOW = Math.max(CLEAN_READING_FROM + 10 * DAY, new Date(2026, 11, 15, 11, 0).getTime())
+const NOW = Math.max(CLEAN_READING_FROM + 30 * DAY, new Date(2026, 11, 15, 11, 0).getTime())
 const TODAY = startOfDay(NOW)
 const YESTERDAY = prevDay(TODAY)
+const TWENTY_DAYS_AGO = startOfDay(TODAY - 20 * DAY)
 
 describe('buildLanguageHomeSummaries', () => {
-  it('groups metrics and latest stories cleanly per language', () => {
+  it('computes today words, total words ever, last-7d speed, and isolated 14d daily words/time series per language', () => {
     const summaries = buildLanguageHomeSummaries(
       {
         decks: [
-          { id: 1, name: 'Bahasa Indonesia', language: 'Indonesian', createdAt: YESTERDAY - 20 * DAY },
-          { id: 2, name: 'Chinese', language: 'Chinese', createdAt: YESTERDAY - 10 * DAY },
+          { id: 1, name: 'Bahasa Indonesia', language: 'Indonesian', createdAt: YESTERDAY - 40 * DAY },
+          { id: 2, name: 'Chinese', language: 'Chinese', createdAt: YESTERDAY - 30 * DAY },
         ],
-        cards: [
-          {
-            id: 1,
-            deckId: 1,
-            word: 'kopi',
-            meaning: 'coffee',
-            example: '',
-            createdAt: YESTERDAY,
-            known: true,
-            state: 'review',
-            due: TODAY + DAY,
-            interval: 10,
-            ease: 2.5,
-            reps: 2,
-            lapses: 0,
-          },
-          {
-            id: 2,
-            deckId: 2,
-            word: '发炎',
-            meaning: 'inflamed',
-            example: '',
-            createdAt: TODAY,
-            state: 'learning',
-            due: TODAY - 1000,
-            interval: 1,
-            ease: 2.5,
-            reps: 1,
-            lapses: 0,
-          },
-        ],
+        cards: [],
         stories: [
           {
             id: 10,
@@ -81,38 +52,81 @@ describe('buildLanguageHomeSummaries', () => {
             finishedAt: YESTERDAY + 5000,
           },
         ],
-        reviews: [],
+        reviews: [
+          // First-answer study session estimate (8s) for Chinese today
+          { id: 1, cardId: 99, deckId: 2, grade: 'good', ts: TODAY + 3600_000 },
+        ],
         reading: [
+          // Older log (outside 14d chart window & outside 7d speed window)
+          {
+            day: TWENTY_DAYS_AGO,
+            seconds: 600,
+            words: 1000,
+            byDeck: {
+              2: { seconds: 600, words: 1000 },
+            },
+          },
+          // Yesterday
+          {
+            day: YESTERDAY,
+            seconds: 180,
+            words: 300,
+            byDeck: {
+              1: { seconds: 60, words: 120 }, // 120 wpm
+              2: { seconds: 120, words: 180 },
+            },
+          },
+          // Today
           {
             day: TODAY,
-            seconds: 180,
-            words: 240,
+            seconds: 240,
+            words: 480,
             byDeck: {
-              1: { seconds: 60, words: 120 },
-              2: { seconds: 120, words: 120 },
+              1: { seconds: 60, words: 120 }, // 240 words / 2 min = 120 wpm over 7d
+              2: { seconds: 180, words: 360 }, // (180 + 360) / 5 min = 108 wpm over 7d
             },
           },
         ],
-        listening: [],
+        listening: [
+          {
+            day: TODAY,
+            seconds: 90,
+            byDeck: { 2: 90 },
+          },
+        ],
       },
       null,
       NOW,
     )
 
     expect(summaries).toHaveLength(2)
-    // Chinese had the latest story activity (TODAY), so it appears first.
-    expect(summaries[0].key).toBe('zh')
-    expect(summaries[0].todayWords).toBe(120)
-    expect(summaries[0].dueCount).toBe(1)
-    expect(summaries[0].latestStories).toHaveLength(2)
-    // Unfinished dialogue ranks ahead of finished one
-    expect(summaries[0].latestStories[0].title).toBe('去医院看病')
-    expect(summaries[0].latestStories[0].kindLabel).toBe('Dialogue')
-    expect(summaries[0].latestStories[1].finished).toBe(true)
 
-    expect(summaries[1].key).toBe('id')
-    expect(summaries[1].knownCount).toBe(1)
-    expect(summaries[1].dueCount).toBe(0)
-    expect(summaries[1].latestStories[0].pct).toBeGreaterThan(0)
+    // Chinese had the latest activity (TODAY), so it appears first
+    const zh = summaries[0]
+    expect(zh.key).toBe('zh')
+    expect(zh.todayWords).toBe(360)
+    // Today seconds: 180s reading + 90s listening + 8s review = 278s
+    expect(zh.todaySecs).toBe(278)
+    // Total words ever includes the 1,000 words from 20 days ago
+    expect(zh.totalWordsEver).toBe(1540)
+    expect(zh.speedWpm).toBe(108)
+    expect(zh.dailySeries).toHaveLength(HOME_CHART_DAYS)
+    expect(zh.dailySeries.at(-1)).toEqual({ day: TODAY, words: 360, seconds: 278 })
+    expect(zh.dailySeries.at(-2)).toEqual({ day: YESTERDAY, words: 180, seconds: 120 })
+    // 14d total excludes the 20-day-old row
+    expect(zh.words14d).toBe(540)
+    expect(zh.secs14d).toBe(398)
+    expect(zh.latestStories[0].title).toBe('去医院看病')
+    expect(zh.latestStories[0].kindLabel).toBe('Dialogue')
+    expect(zh.latestStories[1].finished).toBe(true)
+
+    const id = summaries[1]
+    expect(id.key).toBe('id')
+    expect(id.todayWords).toBe(120)
+    expect(id.todaySecs).toBe(60)
+    expect(id.totalWordsEver).toBe(240)
+    expect(id.speedWpm).toBe(120)
+    expect(id.dailySeries).toHaveLength(HOME_CHART_DAYS)
+    expect(id.latestStories[0].pct).toBeGreaterThan(0)
   })
 })

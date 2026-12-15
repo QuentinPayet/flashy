@@ -1,5 +1,4 @@
 import {
-  inRotation,
   type Card,
   type Deck,
   type ListeningLog,
@@ -8,15 +7,23 @@ import {
   type SavedStory,
 } from '../db'
 import { langCodeFor } from '../speech'
-import { countByDay, currentStreak } from '../stats'
+import { countByDay, currentStreak, studySecondsByDay } from '../stats'
 import { buildLexicon, countWords } from '../text'
-import { DAY, formatAgo, normalizeDay, startOfDay } from '../time'
+import { DAY, formatAgo, normalizeDay, prevDay, startOfDay } from '../time'
 import {
   groupDecksByLanguage,
   readingSpeed,
   scopeListeningLogs,
   scopeReadingLogs,
 } from './dashboard/progress'
+
+export const HOME_CHART_DAYS = 14
+
+export interface HomeDailyPoint {
+  day: number
+  words: number
+  seconds: number
+}
 
 export interface HomeStoryItem {
   id: number
@@ -32,10 +39,6 @@ export interface HomeStoryItem {
 
 export interface HomeDeckItem {
   deck: Deck
-  totalCards: number
-  vocabCount: number
-  knownCount: number
-  dueCount: number
   storyCount: number
 }
 
@@ -44,16 +47,14 @@ export interface HomeLanguageSummary {
   label: string
   decks: HomeDeckItem[]
   primaryDeckId: number
-  topDueDeckId: number | undefined
   streak: number
   todayWords: number
-  todayReadSecs: number
-  todayReviews: number
-  words7d: number
+  todaySecs: number
+  totalWordsEver: number
   speedWpm: number | null
-  vocabCount: number
-  knownCount: number
-  dueCount: number
+  dailySeries: HomeDailyPoint[]
+  words14d: number
+  secs14d: number
   storyCount: number
   latestStories: HomeStoryItem[]
   lastActivity: number
@@ -81,6 +82,11 @@ export function buildLanguageHomeSummaries(
 ): HomeLanguageSummary[] {
   const today = startOfDay(now)
   const weekStart = startOfDay(now - 6 * DAY)
+
+  // Last 14 local midnights, oldest -> newest, ending at `today`.
+  const chartDays: number[] = [today]
+  for (let i = 1; i < HOME_CHART_DAYS; i++) chartDays.unshift(prevDay(chartDays[0]))
+
   const groups = groupDecksByLanguage(raw.decks)
 
   const summaries: HomeLanguageSummary[] = groups.map((group) => {
@@ -89,10 +95,6 @@ export function buildLanguageHomeSummaries(
     const code = langCodeFor(group.label)
 
     const allCards = raw.cards.filter((c) => deckIds.has(c.deckId))
-    const vocabCards = allCards.filter((c) => !c.ignored)
-    const knownCount = vocabCards.filter((c) => c.known).length
-    const dueCount = vocabCards.filter((c) => c.due <= now && inRotation(c)).length
-
     const reviews = raw.reviews.filter((r) => deckIds.has(r.deckId))
     const stories = raw.stories.filter((s) => deckIds.has(s.deckId))
 
@@ -100,29 +102,39 @@ export function buildLanguageHomeSummaries(
     const scopedListen = scopeListeningLogs(raw.listening, deckIds, raw.decks)
 
     const reviewsPerDay = countByDay(reviews, (r) => r.ts)
-    const todayReviews = reviewsPerDay.get(today) ?? 0
+    const studyByDay = studySecondsByDay(reviews)
     const activeDays = new Set<number>(reviewsPerDay.keys())
 
-    let todayWords = 0
-    let todayReadSecs = 0
-    let words7d = 0
+    const wordsByDay = new Map<number, number>()
+    const secsByDay = new Map<number, number>(studyByDay)
+
+    let totalWordsEver = 0
     for (const r of scopedRead.rows) {
       const day = normalizeDay(r.day)
-      if (r.seconds > 0 || (r.words ?? 0) > 0) activeDays.add(day)
-      if (day === today) {
-        todayWords += r.words ?? 0
-        todayReadSecs += r.seconds
-      }
-      if (day >= weekStart && day <= today) {
-        words7d += r.words ?? 0
-      }
+      const w = r.words ?? 0
+      totalWordsEver += w
+      if (r.seconds > 0 || w > 0) activeDays.add(day)
+      wordsByDay.set(day, (wordsByDay.get(day) ?? 0) + w)
+      secsByDay.set(day, (secsByDay.get(day) ?? 0) + r.seconds)
     }
     for (const l of scopedListen.rows) {
-      if (l.seconds > 0) activeDays.add(normalizeDay(l.day))
+      const day = normalizeDay(l.day)
+      if (l.seconds > 0) activeDays.add(day)
+      secsByDay.set(day, (secsByDay.get(day) ?? 0) + l.seconds)
     }
 
+    const todayWords = wordsByDay.get(today) ?? 0
+    const todaySecs = secsByDay.get(today) ?? 0
     const streak = currentStreak(activeDays, today)
     const speed = readingSpeed(scopedRead.rows, weekStart, today)
+
+    const dailySeries: HomeDailyPoint[] = chartDays.map((day) => ({
+      day,
+      words: wordsByDay.get(day) ?? 0,
+      seconds: secsByDay.get(day) ?? 0,
+    }))
+    const words14d = dailySeries.reduce((a, p) => a + p.words, 0)
+    const secs14d = dailySeries.reduce((a, p) => a + p.seconds, 0)
 
     const deckWords = new Map<number, string[]>()
     for (const c of allCards) {
@@ -167,24 +179,18 @@ export function buildLanguageHomeSummaries(
       }
     })
 
-    const deckItems: HomeDeckItem[] = group.decks.map((deck) => {
-      const dcAll = allCards.filter((c) => c.deckId === deck.id)
-      const dcVocab = dcAll.filter((c) => !c.ignored)
-      return {
-        deck,
-        totalCards: dcAll.length,
-        vocabCount: dcVocab.length,
-        knownCount: dcVocab.filter((c) => c.known).length,
-        dueCount: dcVocab.filter((c) => c.due <= now && inRotation(c)).length,
-        storyCount: stories.filter((s) => s.deckId === deck.id).length,
-      }
-    })
+    const deckItems: HomeDeckItem[] = group.decks.map((deck) => ({
+      deck,
+      storyCount: stories.filter((s) => s.deckId === deck.id).length,
+    }))
 
-    const topDueDeck = [...deckItems].sort((a, b) => b.dueCount - a.dueCount)[0]
     const primaryDeckId =
       latestStories[0]?.deckId ??
-      topDueDeck?.deck.id ??
-      [...deckItems].sort((a, b) => b.totalCards - a.totalCards)[0]?.deck.id ??
+      [...group.decks].sort(
+        (a, b) =>
+          allCards.filter((c) => c.deckId === b.id).length -
+          allCards.filter((c) => c.deckId === a.id).length,
+      )[0]?.id ??
       group.decks[0].id
 
     const lastActivity = Math.max(
@@ -199,16 +205,14 @@ export function buildLanguageHomeSummaries(
       label: group.label,
       decks: deckItems,
       primaryDeckId,
-      topDueDeckId: topDueDeck && topDueDeck.dueCount > 0 ? topDueDeck.deck.id : undefined,
       streak,
       todayWords,
-      todayReadSecs,
-      todayReviews,
-      words7d,
+      todaySecs,
+      totalWordsEver,
       speedWpm: speed?.wpm ?? null,
-      vocabCount: vocabCards.length,
-      knownCount,
-      dueCount,
+      dailySeries,
+      words14d,
+      secs14d,
       storyCount: stories.length,
       latestStories,
       lastActivity,
