@@ -209,7 +209,7 @@ function ToneMark({ tone }: { tone: ZhTone }) {
       {tone === 2 && <line x1="2.5" y1="5" x2="9.5" y2="1" />}
       {tone === 3 && <polyline points="2,1.5 6,5 10,1.5" />}
       {tone === 4 && <line x1="2.5" y1="1" x2="9.5" y2="5" />}
-      {tone === 5 && <circle cx="6" cy="3" r="1.15" className="zh-tone-dot" />}
+      {tone === 5 && <circle cx="6" cy="3" r="0.95" className="zh-tone-dot" />}
     </svg>
   )
 }
@@ -3820,7 +3820,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                         ref={(el) => {
                           sentenceRefs.current[i] = el
                         }}
-                        className={`story-sentence${i === activeSentence ? ' active' : ''}`}
+                        className={`story-sentence${reading && i === activeSentence ? ' active' : ''}`}
                       >
                         {tokens.map((t, ti) => {
                           const tokChars = Array.from(t.tok)

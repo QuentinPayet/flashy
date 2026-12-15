@@ -2271,6 +2271,7 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
   background: transparent;
   color: inherit;
   font: inherit;
+  line-height: 1.15;
   padding: 2px 1px;
   margin: -2px -1px;
   border-radius: 4px;
@@ -2279,7 +2280,7 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
   text-decoration-color: color-mix(in srgb, var(--accent) 35%, transparent);
   text-underline-offset: 3px;
 }
-.story-word:hover, .story-word:focus-visible {
+.story-word:focus-visible {
   background: var(--accent-soft);
   text-decoration-color: var(--accent);
 }
@@ -2290,7 +2291,7 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
   color: var(--c-known, inherit);
   text-decoration-color: transparent;
 }
-.story-word.plain:hover, .story-word.plain:focus-visible {
+.story-word.plain:focus-visible {
   background: color-mix(in srgb, var(--c-known, var(--ink)) 12%, transparent);
   text-decoration-color: color-mix(in srgb, var(--c-known, var(--ink)) 40%, transparent);
 }
@@ -2304,7 +2305,7 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
   background: color-mix(in srgb, var(--c-new) 15%, transparent);
   text-decoration-color: color-mix(in srgb, var(--c-new) 55%, transparent);
 }
-.story-word.new-word:hover, .story-word.new-word:focus-visible {
+.story-word.new-word:focus-visible {
   background: color-mix(in srgb, var(--c-new) 28%, transparent);
   text-decoration-color: var(--c-new);
 }
@@ -2317,7 +2318,7 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
   color: var(--c-study);
   text-decoration-color: color-mix(in srgb, var(--c-study) 45%, transparent);
 }
-.story-word.study-word:hover, .story-word.study-word:focus-visible {
+.story-word.study-word:focus-visible {
   background: color-mix(in srgb, var(--c-study) 14%, transparent);
   text-decoration-color: var(--c-study);
 }
@@ -2326,9 +2327,31 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
   color: var(--c-name);
   text-decoration-color: color-mix(in srgb, var(--c-name) 45%, transparent);
 }
-.story-word.story-name:hover, .story-word.story-name:focus-visible {
+.story-word.story-name:focus-visible {
   background: color-mix(in srgb, var(--c-name) 14%, transparent);
   text-decoration-color: var(--c-name);
+}
+@media (hover: hover) {
+  .story-word:hover {
+    background: var(--accent-soft);
+    text-decoration-color: var(--accent);
+  }
+  .story-word.plain:hover {
+    background: color-mix(in srgb, var(--c-known, var(--ink)) 12%, transparent);
+    text-decoration-color: color-mix(in srgb, var(--c-known, var(--ink)) 40%, transparent);
+  }
+  .story-word.new-word:hover {
+    background: color-mix(in srgb, var(--c-new) 28%, transparent);
+    text-decoration-color: var(--c-new);
+  }
+  .story-word.study-word:hover {
+    background: color-mix(in srgb, var(--c-study) 14%, transparent);
+    text-decoration-color: var(--c-study);
+  }
+  .story-word.story-name:hover {
+    background: color-mix(in srgb, var(--c-name) 14%, transparent);
+    text-decoration-color: var(--c-name);
+  }
 }
 
 /* Ruby romanization above story words (Thai, Chinese…). The story body's 1.9
@@ -2354,21 +2377,23 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
 .story-word.story-name rt { color: color-mix(in srgb, var(--violet) 75%, var(--ink)); }
 
 /* Faint monochrome Chinese tone marks above each Han character. */
-.story-body.has-tone-marks { line-height: 2.15; }
-.story-body.has-tone-marks rt { padding-bottom: 0.28em; }
+.story-page .story-body.has-tone-marks,
+.story-page .story-body.is-dialogue.has-tone-marks { line-height: 1.85; }
+.story-body.has-tone-marks rt { padding-bottom: 0.2em; }
 .zh-char {
   position: relative;
   display: inline-block;
+  line-height: 1.05;
 }
 .zh-tone {
   position: absolute;
-  top: -0.28em;
+  top: -0.26em;
   left: 50%;
   transform: translateX(-50%);
-  width: 0.62em;
-  height: 0.31em;
+  width: 0.44em;
+  height: 0.22em;
   color: currentColor;
-  opacity: 0.48;
+  opacity: 0.34;
   pointer-events: none;
   user-select: none;
   overflow: visible;
@@ -2377,7 +2402,7 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
 .zh-tone polyline {
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.45;
+  stroke-width: 1.3;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -2526,8 +2551,8 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
   box-decoration-break: clone;
 }
 .story-sentence.active {
-  background: var(--accent-soft);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink) 8%, transparent);
 }
 
 /* Header stats under a story title. */
