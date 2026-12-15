@@ -547,6 +547,24 @@ export function Options() {
         </div>
 
         <StoryColorPicker colors={settings.storyColors} />
+
+        <div className="option-row">
+          <div>
+            <div className="option-name">Chinese tone marks</div>
+            <div className="option-desc">
+              Shows faint contour marks above Chinese characters in stories (with a dot for neutral
+              tones and spoken tone sandhi). Hidden on words already showing pinyin.
+            </div>
+          </div>
+          <button
+            className={`toggle${settings.storyToneMarks ? ' on' : ''}`}
+            role="switch"
+            aria-checked={settings.storyToneMarks}
+            onClick={() => saveSettings({ storyToneMarks: !settings.storyToneMarks })}
+          >
+            <span className="knob" />
+          </button>
+        </div>
       </section>
 
       <section className="dash-section">

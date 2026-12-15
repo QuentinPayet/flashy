@@ -92,6 +92,13 @@ import { buildLexicon, defKey, nameTokens, splitSentences, tokenizeWords, countW
 import { getZhBaseWords, loadZhBaseWords } from '../zhLexicon'
 import { getZhPinyin, loadZhPinyin, type ZhPinyinFn } from '../zhPinyin'
 import { getZhFreq, loadZhFreq, zhRankInfo } from '../zhFreq'
+import {
+  applyGlossaryTones,
+  getZhToneResolver,
+  loadZhToneResolver,
+  type ZhTone,
+  type ZhToneResolver,
+} from '../zhTones'
 import { storyColorVars } from '../storyColors'
 import { explainAffixes } from '../affixes'
 import { useSettings, saveSettings } from '../useSettings'
@@ -193,6 +200,32 @@ interface Definition {
 function planTitle(line: string): string {
   const i = line.indexOf(':')
   return i > 0 && i < 60 ? line.slice(0, i).trim() : line
+}
+
+function ToneMark({ tone }: { tone: ZhTone }) {
+  return (
+    <svg className="zh-tone" viewBox="0 0 12 6" aria-hidden="true">
+      {tone === 1 && <line x1="2" y1="3" x2="10" y2="3" />}
+      {tone === 2 && <line x1="2.5" y1="5" x2="9.5" y2="1" />}
+      {tone === 3 && <polyline points="2,1.5 6,5 10,1.5" />}
+      {tone === 4 && <line x1="2.5" y1="1" x2="9.5" y2="5" />}
+      {tone === 5 && <circle cx="6" cy="3" r="1.15" className="zh-tone-dot" />}
+    </svg>
+  )
+}
+
+function renderTonedWord(text: string, tones: (ZhTone | null)[] | undefined) {
+  if (!tones || tones.every((t) => t == null)) return text
+  return Array.from(text).map((ch, idx) => {
+    const t = tones[idx]
+    if (!t) return ch
+    return (
+      <span key={idx} className="zh-char">
+        <ToneMark tone={t} />
+        {ch}
+      </span>
+    )
+  })
 }
 
 export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsumed, onExit }: Props) {
@@ -393,6 +426,20 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
       live = false
     }
   }, [langCode, zhFreq])
+  const showToneMarks = langCode === 'zh' && settings.storyToneMarks
+  const [zhToneResolver, setZhToneResolver] = useState<ZhToneResolver | null>(() =>
+    getZhToneResolver(),
+  )
+  useEffect(() => {
+    if (!showToneMarks || zhToneResolver) return
+    let live = true
+    void loadZhToneResolver().then((fn) => {
+      if (live) setZhToneResolver(() => fn)
+    })
+    return () => {
+      live = false
+    }
+  }, [showToneMarks, zhToneResolver])
   const romanFor = useCallback(
     (word: string, roman?: string): string | undefined => {
       const explicit = roman?.trim()
@@ -778,6 +825,21 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     )
     return { rows, wordToSentence, wordCount: w + 1 }
   }, [sentences, langCode, storyLexicon])
+
+  const glossaryRomanByKey = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const g of story?.glossary ?? []) {
+      const k = defKey(g.word)
+      const r = g.roman?.trim()
+      if (k && r && !map.has(k)) map.set(k, r)
+    }
+    return map
+  }, [story?.glossary])
+
+  const sentenceTones = useMemo(
+    () => (showToneMarks && zhToneResolver ? sentences.map((s) => zhToneResolver(s)) : null),
+    [showToneMarks, zhToneResolver, sentences],
+  )
 
   // The first appearance of each word in the story, by word index — where the
   // micro-gloss goes. Only the FIRST: the first meeting is the one worth
@@ -3595,6 +3657,17 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
               </button>
             )}
 
+            {langCode === 'zh' && (
+              <button
+                className={`btn small ${showToneMarks ? '' : 'ghost'}`}
+                onClick={() => saveSettings({ storyToneMarks: !showToneMarks })}
+                aria-pressed={showToneMarks}
+                title="Faint tone marks above Chinese characters (hides automatically when full pinyin is shown)"
+              >
+                <span className="roman-glyph">āˊ</span> {showToneMarks ? 'on' : 'off'}
+              </button>
+            )}
+
             {hasEmoji && (
               <button
                 className={`btn small ${showEmoji ? '' : 'ghost'}`}
@@ -3731,7 +3804,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
           )}
           <div
             ref={storyBodyRef}
-            className={`story-body${marking ? ' marking' : ''}${story.kind === 'dialogue' ? ' is-dialogue' : ''}`}
+            className={`story-body${marking ? ' marking' : ''}${story.kind === 'dialogue' ? ' is-dialogue' : ''}${showToneMarks ? ' has-tone-marks' : ''}`}
             style={{ fontSize: `${17 * settings.storyFontScale}px` }}
           >
             {paraGroups.map(({ paraIdx, sentenceIndices }) => (
@@ -3739,6 +3812,8 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                 <span className="story-para-text">
                   {sentenceIndices.map((i) => {
                     const tokens = layout.rows[i] ?? []
+                    const rowBaseTones = sentenceTones?.[i]
+                    let charOffset = 0
                     return (
                       <span
                         key={i}
@@ -3748,6 +3823,10 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                         className={`story-sentence${i === activeSentence ? ' active' : ''}`}
                       >
                         {tokens.map((t, ti) => {
+                          const tokChars = Array.from(t.tok)
+                          const start = charOffset
+                          const end = start + tokChars.length
+                          charOffset = end
                           if (t.wordIdx < 0)
                             return (
                               <span key={ti} className={t.quoted ? 'story-quoted' : undefined}>
@@ -3774,6 +3853,24 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                             romanMode === 'all' || (romanMode === 'new' && isNew)
                               ? romanFor(t.tok, defs.get(key)?.roman)
                               : undefined
+                          let tokenTones: (ZhTone | null)[] | undefined
+                          if (showToneMarks && !roman && rowBaseTones) {
+                            const slice = rowBaseTones.slice(start, end)
+                            const gRoman = glossaryRomanByKey.get(key)
+                            if (gRoman) {
+                              let nextHanTone: ZhTone | null = null
+                              for (let idx = end; idx < rowBaseTones.length; idx++) {
+                                if (rowBaseTones[idx] != null) {
+                                  nextHanTone = rowBaseTones[idx]
+                                  break
+                                }
+                              }
+                              tokenTones = applyGlossaryTones(tokChars, slice, gRoman, nextHanTone)
+                            } else {
+                              tokenTones = slice
+                            }
+                          }
+                          const body = tokenTones ? renderTonedWord(t.tok, tokenTones) : t.tok
                           const gloss =
                             glossMode === 'all' && (isNew || inStudy)
                               ? microGloss(
@@ -3805,11 +3902,11 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                                 )}
                                 {ruby ? (
                                   <ruby>
-                                    {t.tok}
+                                    {body}
                                     <rt className={gloss ? 'rt-gloss' : undefined}>{ruby}</rt>
                                   </ruby>
                                 ) : (
-                                  t.tok
+                                  body
                                 )}
                               </button>
                             </span>

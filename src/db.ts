@@ -570,6 +570,8 @@ export interface AppSettings {
   /** Ruby romanization above story words (non-Latin scripts): none, only
    *  new/highlighted words, or every word. */
   storyRoman: 'off' | 'new' | 'all'
+  /** Faint monochrome tone marks above Chinese characters in the reader. */
+  storyToneMarks: boolean
   /** Mnemonic emoji in front of the story's new and in-study words. Separate
    *  from `showEmoji`, which governs cards during study: a picture is a help
    *  on a flashcard and a distraction in a paragraph, and the reader should be
@@ -633,6 +635,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
   storyFontScale: 1,
   storyRoman: 'new',
+  storyToneMarks: false,
   storyEmoji: true,
   storyGloss: 'first',
   storyThumb: 'off',

@@ -2353,6 +2353,39 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
 }
 .story-word.story-name rt { color: color-mix(in srgb, var(--violet) 75%, var(--ink)); }
 
+/* Faint monochrome Chinese tone marks above each Han character. */
+.story-body.has-tone-marks { line-height: 2.15; }
+.story-body.has-tone-marks rt { padding-bottom: 0.28em; }
+.zh-char {
+  position: relative;
+  display: inline-block;
+}
+.zh-tone {
+  position: absolute;
+  top: -0.28em;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 0.62em;
+  height: 0.31em;
+  color: currentColor;
+  opacity: 0.48;
+  pointer-events: none;
+  user-select: none;
+  overflow: visible;
+}
+.zh-tone line,
+.zh-tone polyline {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.45;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.zh-tone-dot {
+  fill: currentColor;
+  stroke: none;
+}
+
 /* Inline icons: sized to their label, optically centred on the text baseline. */
 .icon {
   width: 1.15em;
