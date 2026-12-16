@@ -69,6 +69,7 @@ globalThis.fetch = (async (url: any, init?: any) => {
 // ---- scenarios ----
 const { generateLearnPart, annotateStory } = await import('../src/ai.ts')
 const { architectNovel, reviseNovelBlueprint, generateNovelChapter } = await import('../src/novel.ts')
+const { isSceneHeader, parseSpeakerPrefix } = await import('../src/script.ts')
 
 const deck: any = { id: 1, name: 'Indonesian', language: 'Indonesian' }
 const OUT = new URL('../.story-lab/', import.meta.url).pathname
@@ -128,6 +129,7 @@ if (cmd === 'learn' || cmd === 'learn-next') {
   const totalChapters = Math.max(1, Number(process.env.CHAPTERS ?? 5))
   const lengthWords = Number(process.env.LENGTH ?? 2000)
   const vocabLevel = (Number(process.env.LEVEL ?? 3) as 1 | 2 | 3 | 4)
+  const format = process.env.FORMAT === 'prose' ? 'prose' : 'script'
   const register =
     process.env.REGISTER === 'standard' || process.env.REGISTER === 'friend'
       ? process.env.REGISTER
@@ -137,13 +139,14 @@ if (cmd === 'learn' || cmd === 'learn-next') {
   const recurWords = (process.env.COMMON ?? '').split(',').filter(Boolean)
   const shouldAnnotate = process.env.ANNOTATE === '1'
 
-  console.error(`\n[novel] Architecting ${totalChapters}-chapter book (${register}, L${vocabLevel}, ~${lengthWords}w/ch)...`)
+  console.error(`\n[novel] Architecting ${totalChapters}-chapter ${format} (${register}, L${vocabLevel}, ~${lengthWords}w/ch)...`)
   let blueprint = await architectNovel({
     deck,
     topic,
     totalChapters,
     lengthWords,
     register,
+    format,
   })
   if (process.env.TWEAK?.trim()) {
     console.error(`[novel] Revising blueprint: "${process.env.TWEAK.trim()}"`)
@@ -225,7 +228,12 @@ if (cmd === 'learn' || cmd === 'learn-next') {
 
     console.log(`\n===== Chapter ${ch}: ${res.title} [${res.scenePlan.role}] =====`)
     console.log(`Scenes: ${res.scenePlan.scenes.map((s) => `${s.setting} (${s.present.join(', ')})`).join(' → ')}`)
-    console.log(`End beat: ${res.scenePlan.endingImageOrBeat}\n`)
+    console.log(`End beat: ${res.scenePlan.endingImageOrBeat}`)
+    const paras = res.story.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean)
+    const sceneCount = paras.filter((p) => isSceneHeader(p)).length
+    const turnCount = paras.filter((p) => !isSceneHeader(p) && parseSpeakerPrefix(p)).length
+    const nonHeader = Math.max(1, paras.length - sceneCount)
+    console.log(`Format stats: ${turnCount}/${nonHeader} spoken turns (${Math.round((turnCount / nonHeader) * 100)}%), ${sceneCount} scene headers\n`)
     console.log(res.story)
     console.log(`\n--- Ledger after Ch ${ch} ---`)
     console.log(`Chronicle: ${res.ledger.chronicle.at(-1)}`)

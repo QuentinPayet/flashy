@@ -201,6 +201,7 @@ describe('buildArchitectPrompt & buildDirectorPrompt', () => {
       lengthWords: 2000,
       register: 'casual',
       vibe: 'mystery',
+      format: 'prose',
     })
     expect(prompt).toContain('5-chapter novel')
     expect(prompt).toContain('~2000 words each')
@@ -226,6 +227,7 @@ describe('buildArchitectPrompt & buildDirectorPrompt', () => {
         lengthWords: 2000,
         register: 'casual',
         vibe,
+        format: 'prose',
       })
       expect(prompt).toContain(expectedGuidance)
       if (intenseVibe) {
@@ -275,5 +277,74 @@ describe('buildArchitectPrompt & buildDirectorPrompt', () => {
     })
     expect(prompt).toContain('WhatsApp messages')
     expect(prompt).toContain('sungkan/basa-basi')
+  })
+})
+
+describe('script format prompts', () => {
+  const SCRIPT_BLUEPRINT: NovelBlueprint = {
+    ...SAMPLE_BLUEPRINT,
+    format: 'script',
+    pov: 'third',
+  }
+
+  it('defaults buildArchitectPrompt to script mode with everyday small talk and no narrator POV', () => {
+    const prompt = buildArchitectPrompt({
+      deck: SAMPLE_DECK,
+      totalChapters: 5,
+      lengthWords: 500,
+      register: 'friend',
+    })
+    expect(prompt).toContain('everyday drama/sitcom script')
+    expect(prompt).toContain('EVERYDAY SMALL TALK')
+    expect(prompt).toContain('basa-basi')
+    expect(prompt).not.toContain('narratorName')
+  })
+
+  it('enforces two-speaker minimum, small talk, and spoken-only endings in script Director prompt', () => {
+    const { prompt } = buildDirectorPrompt({
+      blueprint: SCRIPT_BLUEPRINT,
+      chapterNumber: 1,
+      lengthWords: 2000,
+      register: 'casual',
+    })
+    expect(prompt).toContain('Format: Pure spoken script (zero prose narration)')
+    expect(prompt).toContain('TWO-SPEAKER MINIMUM')
+    expect(prompt).toContain('EVERYDAY SMALL TALK & PRACTICAL SITUATIONS')
+    expect(prompt).toContain('SPOKEN-ONLY ACTION & ENDING')
+    expect(prompt).toContain('4 to 6 full conversational scenes')
+    expect(prompt).not.toContain('FIRST-PERSON POV CONSTRAINT')
+  })
+
+  it('enforces strict zero-narration script format in buildNovelProsePrompt', () => {
+    const scenePlan: ScenePlan = {
+      chapterNumber: 1,
+      role: 'grounding',
+      scenes: [
+        {
+          setting: 'Warung kopi dekat kos',
+          present: ['Raka', 'Sari'],
+          characterPositions: [
+            { name: 'Raka', sceneGoal: 'Order coffee and ask about rent', epistemicLimit: 'Knows nothing yet' },
+          ],
+          action: 'They order coffee and chat before bringing up the kos rent.',
+          shift: 'Sari agrees to talk later.',
+        },
+      ],
+      endingImageOrBeat: 'Sari tells Raka not to forget the receipt.',
+    }
+    const prompt = buildNovelProsePrompt({
+      deck: SAMPLE_DECK,
+      blueprint: SCRIPT_BLUEPRINT,
+      scenePlan,
+      lengthWords: 500,
+      vocabLevel: 2,
+      register: 'friend',
+    })
+    expect(prompt).toContain('SCRIPT FORMAT & CONVERSATION CRAFT')
+    expect(prompt).toContain('STRICT ZERO-NARRATION RULE')
+    expect(prompt).toContain('Name: spoken line')
+    expect(prompt).toContain('SNAPPY, USABLE SMALL TALK')
+    expect(prompt).not.toContain('TOLD BY A FRIEND')
+    expect(prompt).not.toContain('PROSE CRAFT')
   })
 })

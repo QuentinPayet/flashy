@@ -30,10 +30,13 @@ import type {
   NovelVibe,
   ScenePlan,
   StoryBible,
+  StoryFormat,
   StoryRegister,
 } from './db'
 import { langCodeFor } from './speech'
 import { countWords } from './text'
+
+export const DEFAULT_STORY_FORMAT: StoryFormat = 'script'
 
 export const NOVEL_VIBES: readonly {
   id: NovelVibe
@@ -313,6 +316,7 @@ function normalizeBlueprint(
   totalChapters: number,
   register: StoryRegister,
   vibe?: NovelVibe,
+  format?: StoryFormat,
 ): NovelBlueprint {
   const cast: NovelCharacter[] = (raw.cast ?? []).map((c) => ({
     name: (c.name ?? '').trim(),
@@ -325,7 +329,14 @@ function normalizeBlueprint(
     backstory: (c.backstory ?? '').trim(),
   }))
 
-  const pov: 'first' | 'third' = register === 'friend' ? 'first' : raw.pov === 'first' ? 'first' : 'third'
+  const isScript = format === 'script'
+  const pov: 'first' | 'third' = isScript
+    ? 'third'
+    : register === 'friend'
+      ? 'first'
+      : raw.pov === 'first'
+        ? 'first'
+        : 'third'
   let narratorName = raw.narratorName?.trim() || undefined
   if (pov === 'first') {
     const matched = cast.find((c) => c.name.toLowerCase() === narratorName?.toLowerCase())
@@ -382,6 +393,7 @@ function normalizeBlueprint(
     endingDestination: (raw.endingDestination ?? '').trim(),
     totalChapters,
     ...(vibe && vibe !== 'auto' ? { vibe } : {}),
+    ...(format ? { format } : {}),
     pov,
     ...(narratorName ? { narratorName } : {}),
     cast,
@@ -396,38 +408,57 @@ function architectRules(opts: {
   lengthWords: number
   register: StoryRegister
   vibe?: NovelVibe
+  format?: StoryFormat
 }): string[] {
-  const { language, totalChapters, lengthWords, register, vibe } = opts
+  const {
+    language,
+    totalChapters,
+    lengthWords,
+    register,
+    vibe,
+    format = DEFAULT_STORY_FORMAT,
+  } = opts
   const isId = langCodeFor(language) === 'id'
+  const isScript = format === 'script'
+  const effectiveReg: StoryRegister = isScript && register === 'friend' ? 'casual' : register
   const isMulti = totalChapters >= 5
   const quietMin = Math.max(1, Math.ceil(totalChapters * 0.25))
   const vibeLine = vibeGuidance(vibe)
+  const intenseVibe =
+    vibe === 'violent' || vibe === 'thriller' || vibe === 'supernatural' || vibe === 'erotica'
 
   return [
-    `STRUCTURE — Design a complete, finite story of EXACTLY ${totalChapters} ${totalChapters === 1 ? 'chapter' : 'chapters'} (~${lengthWords} words each), with a clear beginning, middle, and earned definitive ending.`,
+    isScript
+      ? `STRUCTURE — Design a complete, finite spoken-dialogue series (everyday sitcom/drama script with zero narration) of EXACTLY ${totalChapters} ${totalChapters === 1 ? 'episode' : 'episodes'} (~${lengthWords} words each), with a clear beginning, middle, and earned ending.`
+      : `STRUCTURE — Design a complete, finite story of EXACTLY ${totalChapters} ${totalChapters === 1 ? 'chapter' : 'chapters'} (~${lengthWords} words each), with a clear beginning, middle, and earned definitive ending.`,
     vibeLine,
     isMulti
-      ? `ANTI-FORMULA PACING — Do NOT make every chapter an artificial twist, crisis, or cliffhanger. Real novels breathe: include AT LEAST ${quietMin} quiet or reflective chapters (using roles "quiet_character", "slow_burn", or "aftermath") where NO new external crisis erupts and the chapter stays with consequences, daily life, subtext, or a relationship shift. Vary "endingFeel" naturally (a quiet domestic image, an unresolved conversation, a private realization, an earned turn) instead of repeating cliffhangers. Never resolve a major tension in the very next chapter after introducing it.`
+      ? isScript
+        ? `ANTI-FORMULA PACING — Do NOT make every episode an artificial crisis or cliffhanger. Include AT LEAST ${quietMin} relaxed everyday-life episodes (using roles "quiet_character", "slow_burn", or "aftermath") built around hanging out, errands, mealtime banter, and small relationship shifts. Every "endingFeel" MUST be a spoken beat (a teasing parting line, an unresolved question, a casual promise to meet later) — never a silent visual image. Never resolve a major tension in the very next episode.`
+        : `ANTI-FORMULA PACING — Do NOT make every chapter an artificial twist, crisis, or cliffhanger. Real novels breathe: include AT LEAST ${quietMin} quiet or reflective chapters (using roles "quiet_character", "slow_burn", or "aftermath") where NO new external crisis erupts and the chapter stays with consequences, daily life, subtext, or a relationship shift. Vary "endingFeel" naturally (a quiet domestic image, an unresolved conversation, a private realization, an earned turn) instead of repeating cliffhangers. Never resolve a major tension in the very next chapter after introducing it.`
       : `FOCUSED ARC — For a single-chapter story, keep the cast tight (2–3 people) and build around one clear human turn that lands cleanly at the end.`,
     isMulti
       ? `DRAMATIC IRONY — Build 1 or 2 slow-burning knowledge asymmetries across the cast (something one character hides, misinterprets, or falsely assumes while the reader sees the gap) so ordinary scenes crackle with unspoken tension without needing contrived disasters.`
       : '',
-    vibe === 'violent' ||
-    vibe === 'thriller' ||
-    vibe === 'supernatural' ||
-    vibe === 'erotica'
+    intenseVibe
       ? `SCALE CEILING — Set an explicit "tone" and scale guardrail matching the chosen "${vibe}" vibe. Honor its full intensity, stakes, and genre conventions instead of softening them into polite domestic drama.`
-      : `SCALE CEILING — Set an explicit "tone" and scale guardrail matching the prompt. Unless the reader explicitly asked for crime, thriller, or danger, keep the stakes grounded in ordinary human life (money pressure, family expectations, pride, unspoken feelings, hard choices) — never escalate into sudden crimes, secret inheritances, blackmail, or soap-opera melodrama.`,
+      : isScript
+        ? `EVERYDAY SMALL TALK & SCALE CEILING — Set an explicit "tone" and scale guardrail centered on super relatable daily life, everyday small talk, and light human friction (ordering food, splitting bills, kos life, work/commuting, family expectations, minor misunderstandings, warm humor) so the dialogue is directly usable in daily conversation — never escalate into sudden crimes, secret inheritances, blackmail, or heavy soap-opera melodrama.`
+        : `SCALE CEILING — Set an explicit "tone" and scale guardrail matching the prompt. Unless the reader explicitly asked for crime, thriller, or danger, keep the stakes grounded in ordinary human life (money pressure, family expectations, pride, unspoken feelings, hard choices) — never escalate into sudden crimes, secret inheritances, blackmail, or soap-opera melodrama.`,
     `CHARACTER PSYCHOLOGY — ${isMulti ? '3 to 5 core characters' : '2 to 3 characters'} with names natural for ${language} speakers. Give each character a concrete external "want", an internal "flawOrFear" that causes realistic misjudgements, a multi-chapter "arc", and pre-story "backstory" so interactions have subtext from Chapter 1. Characters must always act on what they know and feel — never foolishly for plot convenience.`,
     isId
-      ? `INDONESIAN CULTURAL TEXTURE — Ground the story in a real, specific Indonesian city or region (e.g., Jakarta, Yogyakarta, Surabaya, Bandung, Bali, Makassar) with lived social texture (sungkan, basa-basi, warung/warkop/kos/commuter/family dynamics) rather than a generic placeless setting.`
+      ? isScript
+        ? `INDONESIAN CULTURAL TEXTURE — Ground the series in real, chatty Indonesian daily settings (e.g., warung kopi, kos, Grab/ojol rides, minimarket/pasar, office pantry, family meals, nongkrong, splitting bills) in a specific city (Jakarta, Yogyakarta, Surabaya, Bandung, Bali, Makassar) with lived social texture (sungkan, basa-basi, practical everyday talk).`
+        : `INDONESIAN CULTURAL TEXTURE — Ground the story in a real, specific Indonesian city or region (e.g., Jakarta, Yogyakarta, Surabaya, Bandung, Bali, Makassar) with lived social texture (sungkan, basa-basi, warung/warkop/kos/commuter/family dynamics) rather than a generic placeless setting.`
       : '',
     isId
-      ? `INDONESIAN VOICE PROFILES — Because dialogue is in Indonesian (book register: ${register}), give EVERY character a genuinely distinct "voice" profile specifying their pronouns (aku/kamu, saya/Anda, gue/lo if young Jakarta friends), address terms (Pak, Bu, Mas, Mbak, Kak, Dek), and speech habits (e.g., polite and indirect vs. blunt, teasing, or clipped with kok/sih/lho) consistent with the "${register}" register.`
-      : `VOICE PROFILES — Give EVERY character a distinct "voice" profile (formality, warmth, pacing, characteristic verbal habits) consistent with the "${register}" register.`,
-    register === 'friend'
-      ? `POV — The story is told out loud by one character in the first person ("pov": "first"). Choose one main cast member as "narratorName" who is naturally positioned to witness or directly hear about the story's key events.`
-      : `POV — Choose "first" or "third" ("pov") to fit the story best. If "first", name the narrator from the cast in "narratorName".`,
+      ? `INDONESIAN VOICE PROFILES — Because dialogue is in Indonesian (book register: ${effectiveReg}), give EVERY character a genuinely distinct "voice" profile specifying their pronouns (aku/kamu, saya/Anda, gue/lo if young Jakarta friends), address terms (Pak, Bu, Mas, Mbak, Kak, Dek), and speech habits (e.g., polite and indirect vs. blunt, teasing, or clipped with kok/sih/lho) consistent with the "${effectiveReg}" register.`
+      : `VOICE PROFILES — Give EVERY character a distinct "voice" profile (formality, warmth, pacing, characteristic verbal habits) consistent with the "${effectiveReg}" register.`,
+    isScript
+      ? ''
+      : effectiveReg === 'friend'
+        ? `POV — The story is told out loud by one character in the first person ("pov": "first"). Choose one main cast member as "narratorName" who is naturally positioned to witness or directly hear about the story's key events.`
+        : `POV — Choose "first" or "third" ("pov") to fit the story best. If "first", name the narrator from the cast in "narratorName".`,
     isMulti
       ? `PLANNED SETUPS (Chekhov's guns) — Design 2 to 4 concrete setups ("detail", "plantChapter" < "payoffChapter", both within 1..${totalChapters}) — an object, habit, promise, or overlooked fact that feels ordinary when planted and gains weight when paid off later.`
       : `SETUPS — Include 0 or 1 subtle concrete detail ("plantChapter": 1, "payoffChapter": 1) that echoes at the end.`,
@@ -443,19 +474,35 @@ export function buildArchitectPrompt(opts: {
   lengthWords: number
   register: StoryRegister
   vibe?: NovelVibe
+  format?: StoryFormat
   avoidThemes?: string[]
   avoidNames?: string[]
 }): string {
-  const { deck, topic, totalChapters, lengthWords, register, vibe, avoidThemes = [], avoidNames = [] } = opts
+  const {
+    deck,
+    topic,
+    totalChapters,
+    lengthWords,
+    register,
+    vibe,
+    format = DEFAULT_STORY_FORMAT,
+    avoidThemes = [],
+    avoidNames = [],
+  } = opts
+  const isScript = format === 'script'
   return [
-    `You are a novelist architecting a ${totalChapters === 1 ? 'short story' : `${totalChapters}-chapter novel`} to be written in ${deck.language} for an adult reader.`,
+    isScript
+      ? `You are a showrunner architecting a ${totalChapters === 1 ? 'short spoken-dialogue script' : `${totalChapters}-episode everyday drama/sitcom script`} (pure spoken conversation, zero prose narration) to be written in ${deck.language} for an adult language learner.`
+      : `You are a novelist architecting a ${totalChapters === 1 ? 'short story' : `${totalChapters}-chapter novel`} to be written in ${deck.language} for an adult reader.`,
     `Do all planning in English (except character names and target-language voice hints), with zero vocabulary restrictions — worry only about dramatic logic, psychology, pacing, and truth.`,
     topic?.trim()
       ? `Reader's premise / topic: "${topic.trim()}". Honor what they asked for.`
-      : `No topic was given — invent an original, grounded, emotionally resonant human story set naturally among ${deck.language} speakers.`,
+      : isScript
+        ? `No topic was given — invent an original, grounded, chatty everyday-life premise set naturally among ${deck.language} speakers (friends, coworkers, neighbors, family, cafés, errands).`
+        : `No topic was given — invent an original, grounded, emotionally resonant human story set naturally among ${deck.language} speakers.`,
     avoidThemes.length > 0 ? `Recent stories covered: ${avoidThemes.join('; ')}. Choose a distinctly different premise.` : '',
     avoidNames.length > 0 ? `Avoid reusing these character names: ${avoidNames.join(', ')}.` : '',
-    ...architectRules({ language: deck.language, totalChapters, lengthWords, register, vibe }),
+    ...architectRules({ language: deck.language, totalChapters, lengthWords, register, vibe, format }),
     `Number "chapters" sequentially from 1 to ${totalChapters}, with exactly ${totalChapters} entries.`,
   ]
     .filter(Boolean)
@@ -470,12 +517,13 @@ export async function architectNovel(opts: {
   lengthWords: number
   register: StoryRegister
   vibe?: NovelVibe
+  format?: StoryFormat
   avoidThemes?: string[]
   avoidNames?: string[]
   onMeta?: (m: CallMeta) => void
 }): Promise<NovelBlueprint> {
-  const { totalChapters, register, vibe, onMeta } = opts
-  const prompt = buildArchitectPrompt(opts)
+  const { totalChapters, register, vibe, format = DEFAULT_STORY_FORMAT, onMeta } = opts
+  const prompt = buildArchitectPrompt({ ...opts, format })
 
   const raw = await callGeminiJson<RawBlueprint>(prompt, BLUEPRINT_SCHEMA, {
     tier: 'plan',
@@ -483,7 +531,7 @@ export async function architectNovel(opts: {
     label: 'architect',
     onMeta,
   })
-  return normalizeBlueprint(raw, totalChapters, register, vibe)
+  return normalizeBlueprint(raw, totalChapters, register, vibe, format)
 }
 
 /** Stage 1b: Revise an existing pre-Chapter-1 blueprint based on the reader's feedback. */
@@ -497,8 +545,9 @@ export async function reviseNovelBlueprint(opts: {
 }): Promise<NovelBlueprint> {
   const { deck, blueprint, feedback, register, lengthWords, onMeta } = opts
   const vibe = blueprint.vibe
+  const format: StoryFormat = blueprint.format ?? 'prose'
   const prompt = [
-    `You are revising a ${blueprint.totalChapters}-chapter story blueprint (to be written in ${deck.language}) before Chapter 1 is drafted.`,
+    `You are revising a ${blueprint.totalChapters}-chapter ${format === 'script' ? 'dialogue script' : 'story'} blueprint (to be written in ${deck.language}) before Chapter 1 is drafted.`,
     `Current blueprint:\n${JSON.stringify(blueprint, null, 2)}`,
     `Reader's requested tweaks: "${feedback.trim()}"`,
     `Update the blueprint so it genuinely honors the reader's feedback while keeping character psychology coherent, pacing varied, and the ending earned.`,
@@ -508,6 +557,7 @@ export async function reviseNovelBlueprint(opts: {
       lengthWords,
       register,
       vibe,
+      format,
     }),
     `Keep "chapters" at exactly ${blueprint.totalChapters} items numbered 1..${blueprint.totalChapters}. Keep "blurb" and every "publicBio" strictly spoiler-free.`,
   ].join('\n')
@@ -518,7 +568,7 @@ export async function reviseNovelBlueprint(opts: {
     label: 'revise-architect',
     onMeta,
   })
-  return normalizeBlueprint(raw, blueprint.totalChapters, register, vibe)
+  return normalizeBlueprint(raw, blueprint.totalChapters, register, vibe, format)
 }
 
 const DIRECTOR_SCHEMA = {
@@ -579,7 +629,18 @@ const DIRECTOR_SCHEMA = {
   required: ['scenePlan', 'updatedFutureChapters'],
 }
 
-function sceneBudgetFor(lengthWords: number): string {
+function sceneBudgetFor(lengthWords: number, format: StoryFormat): string {
+  if (format === 'script') {
+    if (lengthWords <= 400)
+      return `1 to 2 conversational scenes (compact enough for lively back-and-forth dialogue in ~${lengthWords} words)`
+    if (lengthWords <= 900) return '2 to 3 conversational scenes'
+    if (lengthWords <= 1500) return '3 to 4 conversational scenes'
+    return (
+      '4 to 6 full conversational scenes (snappy back-and-forth turns, everyday small talk, and occasional brief exchanges with locals like a cashier, driver, or food stall owner so the script reaches ~' +
+      lengthWords +
+      ' words naturally)'
+    )
+  }
   if (lengthWords <= 400) return '1 to 2 scenes (compact enough to dramatize vividly in ~' + lengthWords + ' words)'
   if (lengthWords <= 900) return '2 to 3 scenes'
   if (lengthWords <= 1500) return '3 to 4 scenes'
@@ -601,6 +662,9 @@ export function buildDirectorPrompt(opts: {
   nudge?: string
 }): { prompt: string; planned: NovelChapterPlan } {
   const { blueprint, chapterNumber, lengthWords, register, previousChapter, ledger, nudge } = opts
+  const format: StoryFormat = blueprint.format ?? 'prose'
+  const isScript = format === 'script'
+  const effectiveReg: StoryRegister = isScript && register === 'friend' ? 'casual' : register
   const planned = blueprint.chapters.find((c) => c.number === chapterNumber) ?? {
     number: chapterNumber,
     role: normalizeRole(undefined, chapterNumber, blueprint.totalChapters),
@@ -627,8 +691,12 @@ export function buildDirectorPrompt(opts: {
 
   const prompt = [
     `You are the Chapter Director for Chapter ${chapterNumber} of ${blueprint.totalChapters} of "${blueprint.bookTitle}".`,
-    `Work in English. Design a concrete, psychologically truthful scene-by-scene plan that the prose writer will render in ${lengthWords} target-language words.`,
-    `CANON:\nSetting: ${blueprint.setting}\nTone & scale ceiling: ${blueprint.tone}\nCentral question: ${blueprint.centralQuestion}\nEnding destination: ${blueprint.endingDestination}\nPOV: ${blueprint.pov === 'first' ? `First-person (${blueprint.narratorName})` : 'Close third-person'}${register === 'friend' ? ' — told aloud by the narrator to a friend' : ''}`,
+    isScript
+      ? `Work in English. Design a concrete, conversational scene-by-scene plan that the scriptwriter will render purely as spoken dialogue in ~${lengthWords} target-language words.`
+      : `Work in English. Design a concrete, psychologically truthful scene-by-scene plan that the prose writer will render in ${lengthWords} target-language words.`,
+    isScript
+      ? `CANON:\nFormat: Pure spoken script (zero prose narration)\nSetting: ${blueprint.setting}\nTone & scale ceiling: ${blueprint.tone}\nCentral question: ${blueprint.centralQuestion}\nEnding destination: ${blueprint.endingDestination}`
+      : `CANON:\nSetting: ${blueprint.setting}\nTone & scale ceiling: ${blueprint.tone}\nCentral question: ${blueprint.centralQuestion}\nEnding destination: ${blueprint.endingDestination}\nPOV: ${blueprint.pov === 'first' ? `First-person (${blueprint.narratorName})` : 'Close third-person'}${effectiveReg === 'friend' ? ' — told aloud by the narrator to a friend' : ''}`,
     `CHARACTER DOSSIERS:\n${blueprint.cast
       .map(
         (c) =>
@@ -669,12 +737,21 @@ export function buildDirectorPrompt(opts: {
       ? `READER'S EDITORIAL NUDGE FOR THIS CHAPTER: "${nudge.trim()}". Honor this organically within the story's reality and scale, and update future chapters in "updatedFutureChapters" if the arc needs rebalancing.`
       : '',
     `DIRECTOR RULES:`,
-    `• SCENE BUDGET: Plan ${sceneBudgetFor(lengthWords)}. Fewer, fuller scenes beat rushed summaries.`,
+    `• SCENE BUDGET: Plan ${sceneBudgetFor(lengthWords, format)}. Fewer, fuller scenes beat rushed summaries.`,
+    isScript
+      ? `• TWO-SPEAKER MINIMUM: EVERY scene MUST have at least 2 characters actively talking (in person or on a phone/voice call). NEVER plan a solo scene with only 1 character.`
+      : '',
+    isScript
+      ? `• EVERYDAY SMALL TALK & PRACTICAL SITUATIONS: Weave in authentic daily chatter (basa-basi, ordering food/coffee, paying/splitting bills, chatting with an ojol/driver/cashier/neighbor, asking about plans, teasing, complaining about traffic/rain/work) naturally around the chapter's plot beat.`
+      : '',
+    isScript
+      ? `• SPOKEN-ONLY ACTION & ENDING: Every physical action, discovery, and "endingImageOrBeat" MUST happen through spoken dialogue — never a silent visual image or solo physical gesture.`
+      : '',
     `• EPISTEMIC LOGIC GATE: For EVERY scene, populate "characterPositions" for every character present: their concrete "sceneGoal" and their "epistemicLimit" (what they do NOT know or falsely assume entering the scene, and therefore CANNOT act on). Characters must never act on narrator knowledge or act foolishly just to trigger plot.`,
     `• SUBTEXT & MICRO-HOOKS: Actively use the ledger's knows / believesOrAssumes / hiding gaps so dialogue has subtext — what someone avoids answering, almost says, or misreads. Even in quiet chapters, end or turn on a natural human pull forward (an unspoken question, a small contradiction, or shifting trust) rather than a flat summary.`,
     `• PROP & DETAIL CONTINUITY: Stay strictly faithful to physical objects, documents, and details established in the Chronicle and previous chapter — never refer to something as handed over or agreed upon unless it actually happened.`,
     `• PACING FIDELITY: Honor this chapter's planned role "${planned.role}" and ending feel "${planned.endingFeel}".${isQuiet ? ' THIS IS A QUIET/BREATHING CHAPTER — DO NOT invent a new external crisis, accident, or artificial cliffhanger. Stay with aftermath, subtext, daily rhythms, or a grounded shift between people.' : ''}${isFinal ? ` THIS IS THE FINAL CHAPTER — resolve "${blueprint.centralQuestion}" and land "${blueprint.endingDestination}" cleanly.` : ''}`,
-    blueprint.pov === 'first'
+    !isScript && blueprint.pov === 'first'
       ? `• FIRST-PERSON POV CONSTRAINT: "${blueprint.narratorName}" MUST be physically present in EVERY scene. Off-screen events can only enter if someone tells ${blueprint.narratorName} or ${blueprint.narratorName} sees physical evidence.`
       : '',
     `• LIVING OUTLINE: Only populate "updatedFutureChapters" (chapters strictly > ${chapterNumber}) if continuity drift or the reader's nudge actually requires rebalancing later chapters. Otherwise return an empty array [].`,
@@ -752,6 +829,12 @@ export function buildNovelProsePrompt(opts: {
     optionalWords = [],
   } = opts
   const band = bandFor(vocabLevel)
+  const format: StoryFormat = blueprint.format ?? 'prose'
+  const isScript = format === 'script'
+  const effectiveReg: StoryRegister = isScript && register === 'friend' ? 'casual' : register
+  const langCode = langCodeFor(deck.language)
+  const isId = langCode === 'id'
+  const isZh = langCode === 'zh'
 
   const presentNames = new Set(
     scenePlan.scenes.flatMap((s) => s.present.map((n) => n.trim().toLowerCase())),
@@ -777,14 +860,49 @@ export function buildNovelProsePrompt(opts: {
     })
     .join('\n\n')
 
+  const craftRules = isScript
+    ? [
+        `SCRIPT FORMAT & CONVERSATION CRAFT:`,
+        `- Start each scene with ONE concise bracketed header on its own line in natural ${deck.language}, e.g. ${isZh ? '[公司楼下咖啡店 — 下午]' : isId ? '[Warung kopi dekat kos — sore]' : '[Corner café — late afternoon]'}.`,
+        `- Every other paragraph is a single spoken turn separated by a blank line, formatted as ${isZh ? 'Name：spoken line' : 'Name: spoken line'}. Use first names for main cast and plain ${deck.language} role labels for brief side speakers (${isZh ? 'e.g. 店员：, 司机：' : isId ? 'e.g. Penjual:, Kasir:, Mas Ojol:' : 'e.g. Cashier:, Driver:'}).`,
+        `- STRICT ZERO-NARRATION RULE: NO narrative paragraphs, NO descriptions of surroundings, weather, lighting, appearance, or feelings, NO stage directions, NO parenthetical actions like ${isId ? '(ketawa) or (hp bunyi)' : '(laughs)'}, and NO quotation marks wrapping lines.`,
+        `- SHOW EVERYTHING THROUGH SPEECH: Physical actions, arrivals, objects, and emotions come strictly from what people say out loud (reactions, interruptions, questions, hesitations, teasing, everyday politeness).`,
+        `- SNAPPY, USABLE SMALL TALK: Keep turns short and natural (mostly 1–3 short sentences per turn, real conversational back-and-forth, never long speeches). Include realistic everyday small talk (ordering, errands, splitting bills, plans, jokes, quick tangents) so the language is directly usable in daily life.`,
+        `- Strictly obey every character's epistemic limit above: nobody acts on information they do not yet have.`,
+        isId
+          ? `- Let authentic Indonesian basa-basi, sungkan, and everyday texture (e.g. ordering at a warung, paying with QRIS/cash, texting/calling, teasing) flow naturally through what people say.`
+          : '',
+        `- Keep the closing line natural and idiomatic in ${deck.language} — never a stiff word-for-word translation of an English summary.`,
+      ]
+    : [
+        `PROSE CRAFT:`,
+        `- Dramatize each scene through concrete action, sensory detail, and dialogue — never summarize a scene in two sentences.`,
+        lengthWords >= 1000
+          ? `- Give every scene full room to breathe — let conversations unfold turn by turn with small physical actions, hesitations, and concrete detail so the chapter reaches roughly ${lengthWords} words naturally without rushing.`
+          : '',
+        `- Show emotion through what people do, hesitate over, or leave unsaid, never by naming feelings outright.`,
+        `- Strictly obey every character's epistemic limit above: nobody acts on information they do not yet have.`,
+        isId
+          ? `- Where a scene naturally involves texting or a note, short authentic Indonesian chat/WhatsApp messages inside quotes or brief lines are welcome (without turning the chapter into a chat log). Let regional politeness, indirectness (sungkan/basa-basi), and everyday Indonesian texture color the scenes naturally.`
+          : '',
+        `- Keep the closing line natural and idiomatic in ${deck.language} — never a stiff word-for-word translation of an English summary.`,
+        `- Separate paragraphs with a blank line.`,
+      ]
+
   return [
-    blueprint.totalChapters === 1
-      ? `Write a short story in ${deck.language}, about ${lengthWords} words, titled and told naturally.`
-      : `Write Chapter ${scenePlan.chapterNumber} of ${blueprint.totalChapters} of "${blueprint.bookTitle}" in ${deck.language}, about ${lengthWords} words.`,
+    isScript
+      ? blueprint.totalChapters === 1
+        ? `Write a spoken-dialogue script in ${deck.language}, about ${lengthWords} words, titled naturally.`
+        : `Write Chapter ${scenePlan.chapterNumber} of ${blueprint.totalChapters} of "${blueprint.bookTitle}" as a pure spoken-dialogue script in ${deck.language}, about ${lengthWords} words.`
+      : blueprint.totalChapters === 1
+        ? `Write a short story in ${deck.language}, about ${lengthWords} words, titled and told naturally.`
+        : `Write Chapter ${scenePlan.chapterNumber} of ${blueprint.totalChapters} of "${blueprint.bookTitle}" in ${deck.language}, about ${lengthWords} words.`,
     `Setting: ${blueprint.setting}. Tone & scale: ${blueprint.tone}. Chapter pacing role: ${scenePlan.role}.`,
-    blueprint.pov === 'first'
-      ? `POV: First-person, narrated by ${blueprint.narratorName}${register === 'friend' ? ' (telling it out loud to a friend)' : ''}. Only describe what ${blueprint.narratorName} directly observes, hears, or thinks.`
-      : `POV: Close third-person.`,
+    isScript
+      ? ''
+      : blueprint.pov === 'first'
+        ? `POV: First-person, narrated by ${blueprint.narratorName}${effectiveReg === 'friend' ? ' (telling it out loud to a friend)' : ''}. Only describe what ${blueprint.narratorName} directly observes, hears, or thinks.`
+        : `POV: Close third-person.`,
     `CHARACTER VOICES (keep each person's way of talking distinct):\n${voices
       .map((c) => `- ${c.name} (${c.role}): ${c.voice}`)
       .join('\n')}`,
@@ -797,28 +915,13 @@ export function buildNovelProsePrompt(opts: {
           .map((s) => `- [${s.action}] ${s.how}`)
           .join('\n')}`
       : '',
-    `CLOSING BEAT (write this closing moment in natural ${deck.language} — NEVER copy the English phrasing below): "${scenePlan.endingImageOrBeat}". No moral, no summary, and do NOT invent an unrequested cliffhanger or extra twist.`,
-    levelSpec(deck.language, band, 'story', register),
-    [
-      `PROSE CRAFT:`,
-      `- Dramatize each scene through concrete action, sensory detail, and dialogue — never summarize a scene in two sentences.`,
-      lengthWords >= 1000
-        ? `- Give every scene full room to breathe — let conversations unfold turn by turn with small physical actions, hesitations, and concrete detail so the chapter reaches roughly ${lengthWords} words naturally without rushing.`
-        : '',
-      `- Show emotion through what people do, hesitate over, or leave unsaid, never by naming feelings outright.`,
-      `- Strictly obey every character's epistemic limit above: nobody acts on information they do not yet have.`,
-      langCodeFor(deck.language) === 'id'
-        ? `- Where a scene naturally involves texting or a note, short authentic Indonesian chat/WhatsApp messages inside quotes or brief lines are welcome (without turning the chapter into a chat log). Let regional politeness, indirectness (sungkan/basa-basi), and everyday Indonesian texture color the scenes naturally.`
-        : '',
-      `- Keep the closing line natural and idiomatic in ${deck.language} — never a stiff word-for-word translation of an English summary.`,
-      `- Separate paragraphs with a blank line.`,
-    ]
-      .filter(Boolean)
-      .join('\n'),
+    `CLOSING BEAT (write this closing ${isScript ? 'spoken line' : 'moment'} in natural ${deck.language} — NEVER copy the English phrasing below): "${scenePlan.endingImageOrBeat}". No moral, no summary, and do NOT invent an unrequested cliffhanger or extra twist.`,
+    levelSpec(deck.language, band, 'story', effectiveReg, format),
+    craftRules.filter(Boolean).join('\n'),
     optionalWords.length > 0
       ? `Optional words the reader is studying — weave a few in ONLY where they fit a sentence naturally; never bend dialogue, voice, or plot for a word: ${optionalWords.join(', ')}`
       : '',
-    `Return a short chapter title and the prose, both in ${deck.language}.`,
+    `Return a short chapter title and the ${isScript ? 'script' : 'prose'}, both in ${deck.language}.`,
   ]
     .filter(Boolean)
     .join('\n')
@@ -955,7 +1058,7 @@ export async function updateNovelLedger(opts: {
     `PLANNED SETUPS TOUCHED IN DIRECTOR PLAN: ${JSON.stringify(scenePlan.setupsTouched ?? [])}`,
     `WRITTEN CHAPTER TEXT:\n${chapterText}`,
     `Return:`,
-    `- "characterNames": every personal name appearing in the chapter text, spelled exactly as written.`,
+    `- "characterNames": ONLY actual personal names appearing in the chapter text (e.g., Tari, Bima, Pak Budi), spelled exactly as written. NEVER include generic role labels (such as Kasir, Driver, Penjual, Pelayan, Ibu Kos, Receptionist, or 前台), because role labels are real vocabulary the learner should be able to tap.`,
     `- "chapterSummary": ONE or TWO crisp English sentences stating only concrete events and revelations that occurred in this chapter (used as the Chapter ${chapterNumber} chronicle entry and "Previously…" recap).`,
     `- "characters": current state of every major cast member AFTER this chapter ends — their "situation", "emotionalState", what facts they genuinely "knows", what false or incomplete things they "believesOrAssumes", and what they are "hiding" from others. Be rigorously accurate about who actually witnessed or heard what!`,
     `- "relationships": how key pairs stand right now and how this chapter shifted them.`,
@@ -1043,12 +1146,14 @@ export async function generateNovelChapter(
   } = opts
   const langCode = langCodeFor(deck.language)
   const band = bandFor(vocabLevel)
+  const format: StoryFormat = blueprint.format ?? 'prose'
+  const effectiveReg: StoryRegister = format === 'script' && register === 'friend' ? 'casual' : register
   const { step } = trace ?? createTrace(onProgress)
   const optionalWords = selectOptionalWords({
     focusWords,
     recurWords,
     language: deck.language,
-    register,
+    register: effectiveReg,
   })
 
   const directed = await step(
@@ -1059,7 +1164,7 @@ export async function generateNovelChapter(
         blueprint,
         chapterNumber,
         lengthWords,
-        register,
+        register: effectiveReg,
         previousChapter,
         ledger: previousLedger,
         nudge,
@@ -1080,7 +1185,7 @@ export async function generateNovelChapter(
         scenePlan,
         lengthWords,
         vocabLevel,
-        register,
+        register: effectiveReg,
         previousChapterStory: previousChapter?.story,
         optionalWords,
         onMeta,
@@ -1105,7 +1210,8 @@ export async function generateNovelChapter(
             kind: 'story',
             ending: `Land cleanly on this planned closing beat: ${scenePlan.endingImageOrBeat}. No unrequested twist or cliffhanger.`,
             steer: nudge,
-            register,
+            register: effectiveReg,
+            format,
             onMeta,
           }),
         (p) => `${countWords(p.story, langCode)} of ${lengthWords} words`,
@@ -1140,7 +1246,8 @@ export async function generateNovelChapter(
           story: written,
           band,
           kind: 'story',
-          register,
+          register: effectiveReg,
+          format,
           keepWords: optionalWords,
           onMeta,
         }),

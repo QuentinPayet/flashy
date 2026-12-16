@@ -5,6 +5,7 @@ import {
   type FamilyForm,
   type FamilyGroup,
   type StoryBible,
+  type StoryFormat,
   type StoryKind,
   type StoryRegister,
 } from './db'
@@ -737,10 +738,18 @@ async function translateStory(
   story: string,
   kind: StoryKind,
   onMeta?: (m: CallMeta) => void,
+  isScript = false,
 ): Promise<{ translation: string; summary: string }> {
   const langCode = langCodeFor(deck.language)
+  const scripted = kind === 'dialogue' || isScript
   const noun =
-    kind === 'learn' || kind === 'paste' ? 'text' : kind === 'dialogue' ? 'dialogue' : 'story'
+    kind === 'learn' || kind === 'paste'
+      ? 'text'
+      : kind === 'dialogue'
+        ? 'dialogue'
+        : isScript
+          ? 'script'
+          : 'story'
   const chunks = chunkForRewrite(story, langCode, TRANSLATE_CHUNK_WORDS)
 
   const promptFor = (chunk: string) =>
@@ -748,8 +757,8 @@ async function translateStory(
       chunks.length > 1
         ? `Translate this EXTRACT from a ${deck.language} ${noun} into natural English. Other extracts are handled separately — translate only the text below, all of it, and nothing else. Return it as one string in "translation".`
         : `Translate this ${deck.language} ${noun} into natural English. Return the whole translation as one string in "translation".`,
-      kind === 'dialogue'
-        ? `Keep the speaker labels and blank lines between turns, and translate every line — do not summarise, abridge or add anything.`
+      scripted
+        ? `Keep every [Scene header] line, every speaker label (Name: / Name：), and blank lines between turns 1-for-1, and translate every line — do not summarise, abridge, merge turns, or add anything.`
         : `Keep the paragraph breaks of the original, keep dialogue inside quotation marks “…”, and translate every line — do not summarise, abridge or add anything.`,
       `Write English a person would actually write: idiomatic, not a word-for-word calque of the ${deck.language}.`,
       `Text:\n${chunk}`,
@@ -1174,13 +1183,15 @@ export async function simplifyStory(opts: {
   band: VocabBand
   kind: StoryKind
   register: StoryRegister
+  format?: StoryFormat
   /** Words the writer was asked to use because the reader is learning them.
    *  They stay, whatever their frequency — swapping one out for an easier
    *  word removes the very thing the story was built to show. */
   keepWords?: string[]
   onMeta?: (m: CallMeta) => void
 }): Promise<string> {
-  const { deck, story, band, kind, register, keepWords = [], onMeta } = opts
+  const { deck, story, band, kind, register, format = 'prose', keepWords = [], onMeta } = opts
+  const isScript = format === 'script' || kind === 'dialogue'
   const langCode = langCodeFor(deck.language)
   const chunks = chunkForRewrite(story, langCode, SIMPLIFY_CHUNK_WORDS)
   const metas: CallMeta[] = []
@@ -1207,7 +1218,7 @@ export async function simplifyStory(opts: {
         ? `Never list any of these words, or any form of them — the reader is learning them and they are in the story on purpose: ${keepWords.join(', ')}.`
         : '',
       isCasual(register)
-        ? `The story is written in casual spoken ${deck.language} on purpose${register === 'friend' ? ', narration included — someone is telling it out loud' : ''}. Never list a casual spoken form (${langCode === 'id' ? 'nggak, udah, aja, gimana, kok, sih, ngomong, bilangin and the like' : 'contractions, particles, spoken verb forms'}) — they are what the reader is here to learn.`
+        ? `The story is written in casual spoken ${deck.language} on purpose${!isScript && register === 'friend' ? ', narration included — someone is telling it out loud' : ''}. Never list a casual spoken form (${langCode === 'id' ? 'nggak, udah, aja, gimana, kok, sih, lho, dong, deh, ngomong, bilangin, pesen, nyampe, mampir, nongkrong, nitip, kabarin, seriusan, patungan and the like' : 'contractions, particles, spoken verb forms'}) — they are what the reader is here to learn.`
         : '',
       `If every word is inside the vocabulary, return an empty list. That is a normal answer, not a failure.`,
       `Story:\n${story}`,
@@ -1245,7 +1256,9 @@ export async function simplifyStory(opts: {
       vocabSpec(deck.language, band),
       `HOW TO EDIT — this is a vocabulary edit, not a rewrite:`,
       `• Keep the events, the people, the order and the meaning exactly as they are. Add nothing, cut nothing, and improve nothing.`,
-      `• Keep every paragraph break, and keep all dialogue inside “…”.`,
+      isScript
+        ? `• Keep every [Scene header] line, every speaker label (Name: / Name：), and every blank line between turns exactly intact. Never convert script lines into narrative prose or wrap dialogue in quotation marks.`
+        : `• Keep every paragraph break, and keep all dialogue inside “…”.`,
       `• Keep every name of a person or place spelled exactly as it is.`,
       `• Keep the length. Replacing one hard word with three easy ones is right; dropping the sentence is not.`,
       `• Keep every detail. Where a hard word names something specific, say the same specific thing in a few easy words rather than swapping in a plainer detail.`,
@@ -1326,6 +1339,16 @@ const ID_CASUAL_STORY = [
   `Narration between the dialogue stays plain and relaxed — simple spoken Indonesian, never bookish. The casual forms belong to the people talking.`,
 ]
 
+/** Everyday spoken Indonesian toolkit for script mode — rich in practical
+ *  daily-life verbs, reactions, and basa-basi a learner immediately uses. */
+const ID_EVERYDAY_SCRIPT_RULES = [
+  `Use the everyday forms Indonesians actually say, never textbook equivalents: nggak (not tidak), udah (not sudah), aja (not saja), gimana, gitu, gini, emang, bener, deket, tau, liat, abis, kalo, sampe, pake, belom, ntar, cuma, kayak, banget.`,
+  `Use natural spoken particles and quick reactions where a speaker would: kok, sih, dong, deh, lho, kan, ya, nih, tuh, waduh, eh, lah, wah, nah, ya udah, bentar deh, seriusan?, masa sih?, kirain…, emang iya?.`,
+  `Use high-frequency everyday spoken verbs and daily-life shortcuts: ngomong, nunggu, nyari, ngerti, mikir, nanya, nonton, nyampe, mampir, nongkrong, jajan, pesen, nitip, nebeng, ngaret, batalin, cobain, ambilin, kirimin, kabarin, bayarin, talangin, patungan — and -in in place of -kan or -i (bilangin, tungguin, beliin).`,
+  `Include natural Indonesian basa-basi and everyday politeness: permisi, duluan ya, makasih banyak ya, nggak usah repot-repot, maaf ya telat, udah makan belom?, mau ke mana?, plus age/role address terms (Kak, Mas, Mbak, Pak, Bu, Dek).`,
+  `Pronouns: aku and kamu between people who know each other; saya to a stranger or someone older; gue and lo only between young friends in Jakarta.`,
+]
+
 /** Indonesian words a story should never be handed to "use", even though
  *  they are among the commonest: the written register every story is told
  *  to avoid, and — in a casual or friend-told story — the standard forms of
@@ -1360,17 +1383,36 @@ export function unsuitableForStory(
 /** What a casual thread asks for on top of the level. A story is told largely
  *  through talk, because talk is what the reader wants to be able to follow;
  *  an explainer has no one talking, so its own voice relaxes instead. */
-function casualSpec(language: string, kind: StoryKind, register: StoryRegister): string {
+function casualSpec(
+  language: string,
+  kind: StoryKind,
+  register: StoryRegister,
+  format: StoryFormat = 'prose',
+): string {
   const code = langCodeFor(language)
   const id = code === 'id'
   const zh = code === 'zh'
-  if (kind !== 'learn' && register === 'friend') return friendSpec(language)
+  const isScript = format === 'script'
+  if (kind !== 'learn' && !isScript && register === 'friend') return friendSpec(language)
   if (kind === 'learn')
     return id
       ? `CASUAL SPEECH — write it the way someone would explain it out loud to a friend, not the way a textbook writes it: nggak, udah, aja, gimana, emang, kayak, banget, and the odd kok, sih or lho. Relaxed, not slangy.`
       : zh
         ? `CASUAL SPEECH — write it the way someone would explain it out loud to a friend.\n${ZH_SPOKEN_RULES.join('\n')}`
         : `CASUAL SPEECH — write it the way someone would explain it out loud to a friend: the contractions and spoken forms native speakers really use, not textbook ${language}. Relaxed, not slangy.`
+  if (isScript) {
+    const lines = id
+      ? ID_EVERYDAY_SCRIPT_RULES
+      : zh
+        ? ZH_SPOKEN_RULES
+        : [
+            `Every spoken line sounds the way native speakers actually talk day to day — natural contractions, dropped words, fillers, particles, and everyday small talk, never textbook phrasing.`,
+          ]
+    return [
+      `CASUAL SPOKEN SCRIPT — this reader is learning everyday spoken ${language} for real-life conversations.`,
+      ...lines.map((l) => `• ${l}`),
+    ].join('\n')
+  }
   const lines = id
     ? ID_CASUAL_STORY
     : zh
@@ -1419,14 +1461,17 @@ export function levelSpec(
   band: VocabBand,
   kind: StoryKind = 'story',
   register: StoryRegister = 'standard',
+  format: StoryFormat = 'prose',
 ): string {
   const casual = langCodeFor(language) === 'id' && register === 'standard' ? ` ("aku", not "saya")` : ''
   const language_ = `It is for an adult reading ${language} at ${band.cefr}. Keep the LANGUAGE at that level: roughly the ${band.commonWords} most common words, short sentences, casual spoken ${language}${casual}`
   const level =
     kind === 'learn'
       ? `${language_}, as a friend who knows the subject would explain it over dinner. Don't simplify the THINKING — plain words, adult ideas.`
-      : `${language_}, dialogue in “…”. Don't simplify the STORY — write something an adult would want to finish.`
-  return isCasual(register) ? `${level}\n${casualSpec(language, kind, register)}` : level
+      : format === 'script'
+        ? `${language_}. Don't simplify the STORY — write natural spoken dialogue an adult would want to finish.`
+        : `${language_}, dialogue in “…”. Don't simplify the STORY — write something an adult would want to finish.`
+  return isCasual(register) ? `${level}\n${casualSpec(language, kind, register, format)}` : level
 }
 
 /** How a Learn part ends: on the question the next part of the plan answers,
@@ -1484,18 +1529,33 @@ export async function extendStory(opts: {
   /** What the reader asked of this part, so the top-up keeps to it. */
   steer?: string
   register: StoryRegister
+  format?: StoryFormat
   onMeta?: (m: CallMeta) => void
 }): Promise<StoryDraft> {
-  const { deck, story, missingWords, band, kind, ending, steer, register, onMeta } = opts
-  const noun = kind === 'learn' ? 'text' : 'story'
+  const {
+    deck,
+    story,
+    missingWords,
+    band,
+    kind,
+    ending,
+    steer,
+    register,
+    format = 'prose',
+    onMeta,
+  } = opts
+  const isScript = format === 'script'
+  const noun = kind === 'learn' ? 'text' : isScript ? 'script' : 'story'
   const prompt = [
     `Below is a ${noun} in ${deck.language}. It stopped too early and needs about ${missingWords} more words.`,
-    `${kind === 'learn' ? 'Text' : 'Story'} so far, titled "${story.title}":\n${story.story}`,
+    `${kind === 'learn' ? 'Text' : isScript ? 'Script' : 'Story'} so far, titled "${story.title}":\n${story.story}`,
     kind === 'learn'
       ? `Its last paragraph hands over to the next part, so write a passage to go just BEFORE that last paragraph. Go further into this part's idea — a concrete example, a cause, a consequence — and leave what the last paragraph asks for the next part to answer. Only well-established facts; leave a detail out rather than guess it. Do not repeat or recap anything above.`
-      : `Write ONLY the continuation, following on from the last line in the same voice, with the same people (no new named characters). Move the story forward with what happens next, at the same pace and the same scale: let the situation already there play out or deepen, with everyone acting on what they know. No new twist, secret or crime — and not description or small talk either. Do not repeat or recap anything above.`,
+      : isScript
+        ? `Write ONLY the continuation in the EXACT same script format: each spoken turn on its own paragraph as "Name: spoken line" (optional "[Short scene header]" only if the location genuinely changes), separated by blank lines. NO narrative paragraphs, NO descriptions, NO stage directions or parentheticals like "(ketawa)", NO quotation marks. Keep the conversation flowing naturally with snappy back-and-forth, everyday banter, and small talk with the same people acting on what they know. Do not repeat or recap anything above.`
+        : `Write ONLY the continuation, following on from the last line in the same voice, with the same people (no new named characters). Move the story forward with what happens next, at the same pace and the same scale: let the situation already there play out or deepen, with everyone acting on what they know. No new twist, secret or crime — and not description or small talk either. Do not repeat or recap anything above.`,
     steer ? `The reader asked this part for: "${steer}". Keep to it.` : '',
-    levelSpec(deck.language, band, kind, register),
+    levelSpec(deck.language, band, kind, register, format),
     kind === 'learn' ? '' : ending,
     `Separate paragraphs with a blank line. Return the ${kind === 'learn' ? 'passage' : 'continuation'} alone, in ${deck.language}, in "story".`,
   ]
@@ -2080,11 +2140,12 @@ export async function annotateStory(
     /** Glossary entries from earlier parts of this thread (see `glossaryFor`). */
     knownGlossary?: GlossaryEntry[]
     kind?: StoryKind
+    isScript?: boolean
     onProgress?: (steps: StoryStep[]) => void
   },
   trace?: Trace,
 ): Promise<{ translation: string; summary: string; glossary: GlossaryEntry[] }> {
-  const { deck, prose, bankWords, knownGlossary, kind = 'story' } = opts
+  const { deck, prose, bankWords, knownGlossary, kind = 'story', isScript = false } = opts
   const { step } = trace ?? createTrace(opts.onProgress)
 
   // Translate and gloss last, over the text as it finally stands — so
@@ -2101,7 +2162,7 @@ export async function annotateStory(
     step(
       'translate',
       'Translating',
-      (onMeta) => translateStory(deck, prose.story, kind, onMeta),
+      (onMeta) => translateStory(deck, prose.story, kind, onMeta, isScript),
       (t) => `${countWords(t.translation, 'en')} words`,
     ).catch(() => {
       console.warn('[story] translation failed — the story stands untranslated')

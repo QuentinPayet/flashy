@@ -210,6 +210,7 @@ export interface NovelBlueprint {
   endingDestination: string
   totalChapters: number
   vibe?: NovelVibe
+  format?: StoryFormat
   pov: 'first' | 'third'
   narratorName?: string
   cast: NovelCharacter[]
@@ -268,6 +269,10 @@ export type StoryKind = 'story' | 'learn' | 'dialogue' | 'paste'
  *  day — for Indonesian, nggak, udah, kok, sih, Kak. Missing on rows saved
  *  before it existed, which are all standard. */
 export type StoryRegister = 'standard' | 'casual' | 'friend'
+
+/** How a novel/story is written: pure spoken script ([Scene] + Name: ...)
+ *  or traditional prose with narration and quoted dialogue. */
+export type StoryFormat = 'script' | 'prose'
 
 /** Whether a thread is written in real spoken forms at all — casual talk, or
  *  the friend-narrated kind where the telling is casual too. */
@@ -602,6 +607,8 @@ export interface AppSettings {
   storyColors: StoryColors
   /** The speech last picked for a new story, so the form remembers it. */
   storyRegister: StoryRegister
+  /** Preferred novel format: pure spoken script or prose with narration. */
+  storyFormat: StoryFormat
   /** Target word count per chapter/story, remembered across sessions. */
   storyLength: number
   /** Book length preset (chapters: 1, 5, 10, 15), remembered across sessions. */
@@ -643,7 +650,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   storyWordGap: 0,
   storyMoreOpen: false,
   storyColors: DEFAULT_STORY_COLORS,
-  storyRegister: 'standard',
+  storyRegister: 'casual',
+  storyFormat: 'script',
   storyLength: 2000,
   storyChapters: 5,
   storyVibe: 'auto',

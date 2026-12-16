@@ -15,6 +15,7 @@ import {
   type NovelBlueprint,
   type NovelVibe,
   type SavedStory,
+  type StoryFormat,
   type StoryKind,
   type StoryRegister,
   type StoryGloss,
@@ -102,6 +103,13 @@ import {
   type ZhToneResolver,
 } from '../zhTones'
 import { storyColorVars } from '../storyColors'
+import {
+  isSceneHeader,
+  looksLikeScript,
+  parseSpeakerPrefix,
+  speakerColorIndex,
+  spokenTextForSentence,
+} from '../script'
 import { explainAffixes } from '../affixes'
 import { useSettings, saveSettings } from '../useSettings'
 
@@ -365,6 +373,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
   const length = settings.storyLength ?? 2000
   const chapters = settings.storyChapters ?? 5
   const vibe: NovelVibe = settings.storyVibe ?? 'auto'
+  const format: StoryFormat = settings.storyFormat ?? 'script'
   // Remembered across stories; read live by the play loop, so a change takes
   // effect from the next sentence.
   const rate = settings.storyRate ?? 0.9
@@ -811,13 +820,30 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     }
   }, [commonEntries, commonIndex, langCode, defs])
 
+  const storyRoot = story
+    ? story.parentId
+      ? savedStories?.find((s) => s.id === story.parentId)
+      : story
+    : undefined
+  const isScriptView =
+    !!story &&
+    (story.kind === 'dialogue' ||
+      storyRoot?.novel?.format === 'script' ||
+      looksLikeScript(story.story))
+
   // Sentences grouped by paragraph so each paragraph can toggle its own English peek
   // while keeping `sentences` as the flat read-aloud / bookmark unit.
   const { sentences, paraGroups, transParas } = useMemo(() => {
     if (!story) {
       return {
         sentences: [] as string[],
-        paraGroups: [] as { paraIdx: number; sentenceIndices: number[] }[],
+        paraGroups: [] as {
+          paraIdx: number
+          sentenceIndices: number[]
+          isScene: boolean
+          speakerPrefixLen: number
+          speakerColor: number | null
+        }[],
         transParas: [] as string[],
       }
     }
@@ -827,8 +853,16 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
       .filter(Boolean)
     const paras = rawParas.length > 0 ? rawParas : [story.story]
     const allSentences: string[] = []
-    const groups: { paraIdx: number; sentenceIndices: number[] }[] = []
+    const groups: {
+      paraIdx: number
+      sentenceIndices: number[]
+      isScene: boolean
+      speakerPrefixLen: number
+      speakerColor: number | null
+    }[] = []
     for (const [paraIdx, para] of paras.entries()) {
+      const isScene = isScriptView && isSceneHeader(para)
+      const speakerInfo = isScriptView && !isScene ? parseSpeakerPrefix(para) : null
       const parts = splitSentences(para, langCode)
       const list = parts.length > 0 ? parts : [para]
       const sentenceIndices: number[] = []
@@ -836,14 +870,20 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
         sentenceIndices.push(allSentences.length)
         allSentences.push(s)
       }
-      groups.push({ paraIdx, sentenceIndices })
+      groups.push({
+        paraIdx,
+        sentenceIndices,
+        isScene,
+        speakerPrefixLen: speakerInfo?.prefixLen ?? 0,
+        speakerColor: speakerInfo ? speakerColorIndex(speakerInfo.speaker) : null,
+      })
     }
     const tParas = (story.translation ?? '')
       .split(/\n\s*\n/)
       .map((p) => p.trim())
       .filter(Boolean)
     return { sentences: allSentences, paraGroups: groups, transParas: tParas }
-  }, [story, langCode])
+  }, [story, langCode, isScriptView])
   const hasAlignedParas = paraGroups.length > 0 && transParas.length === paraGroups.length
   function toggleParaEn(paraIdx: number) {
     setOpenParas((prev) => {
@@ -1184,6 +1224,10 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     return reg === 'friend' ? 'Told by a friend' : reg === 'casual' ? 'Casual' : 'Standard'
   }
 
+  function effectiveRegister(reg: StoryRegister, fmt: StoryFormat): StoryRegister {
+    return fmt === 'script' && reg === 'friend' ? 'casual' : reg
+  }
+
   /** Build the next prompt from the form as it stands, and show it. */
   function showPrompt() {
     const band = bandFor(vocabLevel)
@@ -1194,7 +1238,8 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
         .sort((a, b) => a.createdAt - b.createdAt)
       const root = thread.find((s) => !s.parentId) ?? thread[0]
       if (root?.novel) {
-        const reg = root.register ?? 'standard'
+        const fmt: StoryFormat = root.novel.format ?? 'prose'
+        const reg = effectiveRegister(root.register ?? 'standard', fmt)
         const chapterNumber = thread.length + 1
         const { recurWords } = wordPools(reg)
         const optionalWords = selectOptionalWords({
@@ -1217,6 +1262,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
             title: `Chapter ${chapterNumber} Director prompt`,
             facts: [
               ['Book', `${root.novel.bookTitle} (Ch ${chapterNumber} of ${root.novel.totalChapters})`],
+              ['Format', fmt === 'script' ? 'Script (spoken dialogue)' : 'Prose'],
               ['Speech', registerLabel(reg)],
               ['Difficulty', `${band.label} · ${band.cefr} · ~${band.commonWords} commonest words`],
               ['Target length', `about ${length.toLocaleString()} words`],
@@ -1232,7 +1278,8 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     }
 
     if (!continuing && pitchBlueprint) {
-      const reg = settings.storyRegister
+      const fmt: StoryFormat = pitchBlueprint.format ?? 'prose'
+      const reg = effectiveRegister(settings.storyRegister, fmt)
       const { recurWords } = wordPools(reg)
       const optionalWords = selectOptionalWords({
         focusWords,
@@ -1251,6 +1298,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
           title: 'Chapter 1 Director prompt',
           facts: [
             ['Book', `${pitchBlueprint.bookTitle} (${pitchBlueprint.totalChapters} ch)`],
+            ['Format', fmt === 'script' ? 'Script (spoken dialogue)' : 'Prose'],
             ['Speech', registerLabel(reg)],
             ['Difficulty', `${band.label} · ${band.cefr} · ~${band.commonWords} commonest words`],
             ['Target length', `about ${length.toLocaleString()} words`],
@@ -1291,7 +1339,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     }
 
     if (!continuing && kind === 'story') {
-      const reg = settings.storyRegister
+      const reg = effectiveRegister(settings.storyRegister, format)
       const { avoidThemes, avoidNames } = recentHistory()
       const prompt = buildArchitectPrompt({
         deck: deck!,
@@ -1300,6 +1348,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
         lengthWords: length,
         register: reg,
         vibe,
+        format,
         avoidThemes,
         avoidNames,
       })
@@ -1308,7 +1357,8 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
         data: {
           title: chapters === 1 ? 'Story Architect prompt' : 'Novel Architect prompt',
           facts: [
-            ['Format', chapters === 1 ? 'Short story (1 chapter)' : `Novel · ${chapters} chapters`],
+            ['Format', format === 'script' ? 'Script (spoken dialogue)' : 'Prose'],
+            ['Length', chapters === 1 ? 'Short story (1 chapter)' : `${chapters} chapters`],
             ...(vibe !== 'auto' && vibeLabel ? ([['Vibe', vibeLabel]] as [string, string][]) : []),
             ['Speech', registerLabel(reg)],
             ['Difficulty', `${band.label} · ${band.cefr} · ~${band.commonWords} commonest words`],
@@ -1363,7 +1413,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     try {
       const trace = createTrace(setSteps)
       const { avoidThemes, avoidNames } = recentHistory()
-      const reg = settings.storyRegister
+      const reg = effectiveRegister(settings.storyRegister, format)
       const bp = await trace.step(
         'architect',
         chapters === 1 ? 'Designing the story' : 'Designing the novel',
@@ -1375,6 +1425,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
             lengthWords: length,
             register: reg,
             vibe,
+            format,
             avoidThemes,
             avoidNames,
             onMeta,
@@ -1398,7 +1449,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     setError('')
     try {
       const trace = createTrace(setSteps)
-      const reg = settings.storyRegister
+      const reg = effectiveRegister(settings.storyRegister, pitchBlueprint.format ?? 'prose')
       const revised = await trace.step(
         'revise-architect',
         'Revising the pitch',
@@ -1429,7 +1480,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     preparingRef.current.add(root.id)
     setPrep({ rootId: root.id, chapterNumber, label: 'Planning' })
     try {
-      const reg = root.register ?? 'standard'
+      const reg = effectiveRegister(root.register ?? 'standard', root.novel.format ?? 'prose')
       const { recurWords } = wordPools(reg)
       const createdAt = Date.now()
       const res = await generateNovelChapter({
@@ -1566,12 +1617,13 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
         .sort((a, b) => a.createdAt - b.createdAt)
       const root = thread.find((s) => !s.parentId) ?? thread[0]
       if (root?.novel) {
+        const fmt: StoryFormat = root.novel.format ?? 'prose'
         await runNovelChapter({
           blueprint: root.novel,
           rootId: root.id,
           chapterNumber: thread.length + 1,
           previous: continuing,
-          register: root.register ?? 'standard',
+          register: effectiveRegister(root.register ?? 'standard', fmt),
           nudgeText: direction,
         })
         return
@@ -1659,7 +1711,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
         await runNovelChapter({
           blueprint: pitchBlueprint,
           chapterNumber: 1,
-          register: settings.storyRegister,
+          register: effectiveRegister(settings.storyRegister, pitchBlueprint.format ?? 'prose'),
         })
       } else {
         await designPitch()
@@ -1789,6 +1841,11 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
       // What the rest of this thread has already been glossed with: reused
       // verbatim rather than asked for a second time.
       const rootId = saved.parentId ?? saved.id
+      const root = saved.parentId ? savedStories?.find((s) => s.id === rootId) : saved
+      const isScript =
+        saved.kind === 'dialogue' ||
+        root?.novel?.format === 'script' ||
+        looksLikeScript(saved.story)
       const knownGlossary = (savedStories ?? [])
         .filter((s) => s.id !== saved.id && (s.parentId ?? s.id) === rootId)
         .flatMap((s) => s.glossary ?? [])
@@ -1803,6 +1860,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
         bankWords: (cards ?? []).filter((c) => c.known || inRotation(c)).map((c) => c.word),
         knownGlossary,
         kind: saved.kind,
+        isScript,
       })
       await db.stories.update(saved.id, { translation, summary, glossary })
       setStory((cur) => (cur?.id === saved.id ? { ...cur, translation, summary, glossary } : cur))
@@ -1829,6 +1887,11 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
         const w = await loadZhBaseWords()
         setZhBaseWords((cur) => cur ?? w)
       }
+      const root = saved.parentId ? savedStories?.find((s) => s.id === saved.parentId) : saved
+      const isScript =
+        saved.kind === 'dialogue' ||
+        root?.novel?.format === 'script' ||
+        looksLikeScript(saved.story)
       const { translation, summary, glossary } = await annotateStory({
         deck,
         prose: {
@@ -1840,6 +1903,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
         bankWords: (cards ?? []).filter((c) => c.known || inRotation(c)).map((c) => c.word),
         knownGlossary: [],
         kind: saved.kind,
+        isScript,
       })
       const nextTranslation = translation || saved.translation
       const nextSummary = summary || saved.summary
@@ -1934,7 +1998,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     for (let i = startIdx; i < sentences.length; i++) {
       if (runRef.current !== my) return
       setActiveSentence(i)
-      const text = sentences[i].trim()
+      const text = spokenTextForSentence(sentences[i], isScriptView)
       if (text) {
         // With a word gap, the voice gets one word at a time: it has no way to
         // be told to wait mid-sentence. Each word loses the sentence's tune,
@@ -2572,9 +2636,14 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     .sort((a, b) => a.createdAt - b.createdAt)
   const contRoot = contThread.find((s) => s.id === contRootId)
   const formKind: StoryKind = continuing ? (contRoot?.kind ?? 'story') : kind
+  const formFormat: StoryFormat = continuing ? (contRoot?.novel?.format ?? 'prose') : format
   const formRegister: StoryRegister = continuing
     ? (contRoot?.register ?? 'standard')
     : settings.storyRegister
+  const shownRegister: StoryRegister =
+    formKind === 'story' && formFormat === 'script'
+      ? effectiveRegister(formRegister, 'script')
+      : formRegister
   const isNovelCont = !!(continuing && contRoot?.novel)
   const nextChapterNum = contRoot?.novel ? contThread.length + 1 : 1
   const nextInPlan = contRoot?.outline?.[contThread.length]
@@ -2766,13 +2835,19 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                     ? 'Short story pitch'
                     : `${pitchBlueprint.totalChapters}-chapter novel pitch`}
                   {' · '}
-                  {registerLabel(settings.storyRegister)}
+                  {pitchBlueprint.format === 'script' ? 'Script' : 'Prose'}
+                  {' · '}
+                  {registerLabel(effectiveRegister(settings.storyRegister, pitchBlueprint.format ?? 'prose'))}
                   {' · ~'}
                   {length.toLocaleString()} words/ch
-                  {' · '}
-                  {pitchBlueprint.pov === 'first'
-                    ? `1st person (${pitchBlueprint.narratorName})`
-                    : '3rd person'}
+                  {pitchBlueprint.format !== 'script' && (
+                    <>
+                      {' · '}
+                      {pitchBlueprint.pov === 'first'
+                        ? `1st person (${pitchBlueprint.narratorName})`
+                        : '3rd person'}
+                    </>
+                  )}
                 </div>
                 <h2 className="novel-pitch-title">{pitchBlueprint.bookTitle}</h2>
                 <p className="novel-pitch-blurb">{pitchBlueprint.blurb}</p>
@@ -2860,6 +2935,32 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                 </div>
                 {kind === 'story' && (
                   <>
+                    <div className="field">
+                      <label>Format</label>
+                      <div className="seg-control">
+                        <button
+                          type="button"
+                          className={format === 'script' ? 'on' : ''}
+                          title="Pure spoken dialogue script — everyday talk, no descriptive narration"
+                          onClick={() => saveSettings({ storyFormat: 'script' })}
+                        >
+                          Script
+                        </button>
+                        <button
+                          type="button"
+                          className={format === 'prose' ? 'on' : ''}
+                          title="Traditional novel prose with narration and dialogue"
+                          onClick={() => saveSettings({ storyFormat: 'prose' })}
+                        >
+                          Prose
+                        </button>
+                      </div>
+                      <p className="note">
+                        {format === 'script'
+                          ? 'Pure spoken dialogue — [Scene] headers + Name: turns, built for everyday small talk.'
+                          : 'Traditional story prose with scene narration and quoted dialogue.'}
+                      </p>
+                    </div>
                     <div className="field">
                       <label>Chapters</label>
                       <div className="seg-control">
@@ -3069,15 +3170,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                     <div className="seg-control">
                       <button
                         type="button"
-                        className={formRegister === 'standard' ? 'on' : ''}
-                        title="Plain everyday language, as a textbook teaches it"
-                        onClick={() => saveSettings({ storyRegister: 'standard' })}
-                      >
-                        Standard
-                      </button>
-                      <button
-                        type="button"
-                        className={formRegister === 'casual' ? 'on' : ''}
+                        className={shownRegister === 'casual' ? 'on' : ''}
                         title="The way people actually talk to each other"
                         onClick={() => saveSettings({ storyRegister: 'casual' })}
                       >
@@ -3085,23 +3178,35 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                       </button>
                       <button
                         type="button"
-                        className={formRegister === 'friend' ? 'on' : ''}
-                        title="Told out loud by someone in the story, casual from the first word to the last"
-                        onClick={() => saveSettings({ storyRegister: 'friend' })}
+                        className={shownRegister === 'standard' ? 'on' : ''}
+                        title="Plain everyday language, as a textbook teaches it"
+                        onClick={() => saveSettings({ storyRegister: 'standard' })}
                       >
-                        Told by a friend
+                        Standard
                       </button>
+                      {!(formKind === 'story' && formFormat === 'script') && (
+                        <button
+                          type="button"
+                          className={shownRegister === 'friend' ? 'on' : ''}
+                          title="Told out loud by someone in the story, casual from the first word to the last"
+                          onClick={() => saveSettings({ storyRegister: 'friend' })}
+                        >
+                          Told by a friend
+                        </button>
+                      )}
                     </div>
                     <p className="note">
-                      {formRegister === 'friend'
+                      {shownRegister === 'friend'
                         ? formKind === 'learn'
                           ? 'Explained out loud, the way a friend would, in the words people really use.'
                           : langCode === 'id'
                             ? 'Someone in the story tells it to you out loud — “Jadi gini ceritanya…” — so every line, not just the talk, is how people really speak.'
                             : 'Someone in the story tells it to you out loud, so every line, not just the talk, is how people really speak.'
-                        : formRegister === 'casual'
+                        : shownRegister === 'casual'
                           ? langCode === 'id'
-                            ? 'How people really talk — nggak, udah, kok, sih, Kak — each character with their own voice.'
+                            ? formKind === 'story' && formFormat === 'script'
+                              ? 'Everyday spoken Indonesian & small talk — nggak, udah, aja, kok, sih, pesen, mampir, nitip — zero textbook stiffness.'
+                              : 'How people really talk — nggak, udah, kok, sih, Kak — each character with their own voice.'
                             : 'How people really talk to each other, with distinct character voices.'
                           : 'Plain everyday language, as a textbook teaches it.'}
                     </p>
@@ -3875,16 +3980,17 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
           )}
           <div
             ref={storyBodyRef}
-            className={`story-body${marking ? ' marking' : ''}${story.kind === 'dialogue' ? ' is-dialogue' : ''}${showToneMarks ? ' has-tone-marks' : ''}`}
+            className={`story-body${marking ? ' marking' : ''}${isScriptView ? ' is-dialogue' : ''}${showToneMarks ? ' has-tone-marks' : ''}`}
             style={{ fontSize: `${17 * settings.storyFontScale}px` }}
           >
-            {paraGroups.map(({ paraIdx, sentenceIndices }) => (
-              <div key={paraIdx} className="story-para">
+            {paraGroups.map(({ paraIdx, sentenceIndices, isScene, speakerPrefixLen, speakerColor }) => (
+              <div key={paraIdx} className={`story-para${isScene ? ' is-scene-header' : ''}`}>
                 <span className="story-para-text">
-                  {sentenceIndices.map((i) => {
+                  {sentenceIndices.map((i, siInPara) => {
                     const tokens = layout.rows[i] ?? []
                     const rowBaseTones = sentenceTones?.[i]
                     let charOffset = 0
+                    const prefixEnd = siInPara === 0 ? speakerPrefixLen : 0
                     return (
                       <span
                         key={i}
@@ -3898,9 +4004,21 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                           const start = charOffset
                           const end = start + tokChars.length
                           charOffset = end
+                          const isSpeaker = prefixEnd > 0 && start < prefixEnd
                           if (t.wordIdx < 0)
                             return (
-                              <span key={ti} className={t.quoted ? 'story-quoted' : undefined}>
+                              <span
+                                key={ti}
+                                className={
+                                  [
+                                    t.quoted ? 'story-quoted' : '',
+                                    isSpeaker ? 'story-speaker' : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' ') || undefined
+                                }
+                                data-speaker-color={isSpeaker && speakerColor != null ? speakerColor : undefined}
+                              >
                                 {t.tok}
                               </span>
                             )
@@ -3963,7 +4081,8 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                                       }
                                     : undefined
                                 }
-                                className={`story-word${cls}${t.quoted ? ' story-quoted' : ''}`}
+                                className={`story-word${cls}${t.quoted ? ' story-quoted' : ''}${isSpeaker ? ' story-speaker' : ''}`}
+                                data-speaker-color={isSpeaker && speakerColor != null ? speakerColor : undefined}
                                 onClick={() => onWordTap(t.tok, t.wordIdx)}
                               >
                                 {emoji && (

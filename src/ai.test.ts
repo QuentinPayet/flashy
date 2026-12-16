@@ -10,6 +10,8 @@ import {
   buildGenerateCardsPrompt,
   buildDialogueBrief,
   buildGlossaryPrompt,
+  levelSpec,
+  bandFor,
   ZH_SPOKEN_RULES,
   GLOSSARY_CHUNK_WORDS,
   ZH_GLOSSARY_CHUNK_WORDS,
@@ -397,5 +399,30 @@ describe('romanization schema requirements', () => {
     expect(defineSchemaFor('Indonesian').required).not.toContain('roman')
     expect(defineManySchemaFor('Indonesian').properties.items.items.required).not.toContain('roman')
     expect(cardsSchemaFor('Indonesian').properties.cards.items.required).not.toContain('roman')
+  })
+})
+
+describe('levelSpec with script format', () => {
+  it('omits quotation marks and uses Indonesian everyday script rules in casual script mode', () => {
+    const spec = levelSpec('Indonesian', bandFor(2), 'story', 'casual', 'script')
+    expect(spec).not.toContain('dialogue in “…”')
+    expect(spec).toContain('CASUAL SPOKEN SCRIPT')
+    expect(spec).toContain('seriusan?')
+    expect(spec).toContain('patungan')
+    expect(spec).not.toContain('Narration between the dialogue stays plain')
+  })
+
+  it('ignores friend-narrator framing in script mode and supports Chinese and generic languages', () => {
+    const idFriend = levelSpec('Indonesian', bandFor(2), 'story', 'friend', 'script')
+    expect(idFriend).not.toContain('TOLD BY A FRIEND')
+    expect(idFriend).toContain('CASUAL SPOKEN SCRIPT')
+
+    const zhScript = levelSpec('Chinese', bandFor(2), 'story', 'casual', 'script')
+    expect(zhScript).toContain(ZH_SPOKEN_RULES[0])
+    expect(zhScript).not.toContain('dialogue in “…”')
+
+    const esScript = levelSpec('Spanish', bandFor(2), 'story', 'casual', 'script')
+    expect(esScript).toContain('CASUAL SPOKEN SCRIPT')
+    expect(esScript).not.toContain('dialogue in “…”')
   })
 })
