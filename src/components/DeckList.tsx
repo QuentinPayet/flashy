@@ -15,6 +15,7 @@ interface Props {
   onNewStory?: (deckId: number) => void
   onNewDialogue?: (deckId: number) => void
   onOpenPaste?: (deckId: number) => void
+  onFavorites?: (langKey: string) => void
   onDashboard?: () => void
 }
 
@@ -104,6 +105,7 @@ export function DeckList({
   onNewStory,
   onNewDialogue,
   onOpenPaste,
+  onFavorites,
   onDashboard,
 }: Props) {
   const [creating, setCreating] = useState(false)
@@ -329,6 +331,19 @@ export function DeckList({
                 </div>
 
                 <div className="home-decks-row">
+                  {onFavorites && lang.favoriteCount > 0 && (
+                    <button
+                      type="button"
+                      className="home-deck-chip home-fav-chip"
+                      onClick={() => onFavorites(lang.key)}
+                    >
+                      <Icon name="starFilled" className="home-fav-star" />
+                      <span className="home-deck-name">
+                        {lang.favoriteCount} {lang.favoriteCount === 1 ? 'favorite' : 'favorites'}
+                      </span>
+                      <span className="home-deck-meta">→</span>
+                    </button>
+                  )}
                   {lang.decks.map((d) => (
                     <button
                       key={d.deck.id}

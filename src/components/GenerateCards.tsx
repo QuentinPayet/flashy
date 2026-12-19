@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db, newCardDefaults, statusPatch, type Deck } from '../db'
+import { db, favoritePatch, newCardDefaults, setCardFavorite, statusPatch, type Deck } from '../db'
 import {
   CARD_LEVELS,
   generateCards,
@@ -9,6 +9,7 @@ import {
   type Suggestion,
 } from '../ai'
 import { langCodeFor, speakIn, speechSupported, stopSpeaking } from '../speech'
+import { FavoriteButton } from './FavoriteButton'
 import { Icon } from './Icon'
 
 interface Props {
@@ -39,6 +40,8 @@ export function GenerateCards({ deck, onClose, onMakeDialogue }: Props) {
   const [error, setError] = useState('')
   const [suggestions, setSuggestions] = useState<Suggestion[] | null>(null)
   const [states, setStates] = useState<SuggestionState[]>([])
+  const [createdIds, setCreatedIds] = useState<(number | undefined)[]>([])
+  const [favorited, setFavorited] = useState<boolean[]>([])
 
   useEffect(() => () => stopSpeaking(), [])
 
@@ -64,6 +67,8 @@ export function GenerateCards({ deck, onClose, onMakeDialogue }: Props) {
       })
       setSuggestions(cards)
       setStates(cards.map(() => 'pending'))
+      setCreatedIds(cards.map(() => undefined))
+      setFavorited(cards.map(() => false))
     } catch (e) {
       setError(formatError(e))
     } finally {
@@ -94,6 +99,8 @@ export function GenerateCards({ deck, onClose, onMakeDialogue }: Props) {
       }
       setSuggestions((prev) => [...(prev ?? []), ...fresh])
       setStates((prev) => [...prev, ...fresh.map((): SuggestionState => 'pending')])
+      setCreatedIds((prev) => [...prev, ...fresh.map(() => undefined)])
+      setFavorited((prev) => [...prev, ...fresh.map(() => false)])
     } catch (e) {
       setError(formatError(e))
     } finally {
@@ -101,9 +108,9 @@ export function GenerateCards({ deck, onClose, onMakeDialogue }: Props) {
     }
   }
 
-  async function addCard(i: number, status: 'inStudy' | 'known') {
+  async function addCard(i: number, status: 'inStudy' | 'known', favorite = false) {
     const s = suggestions![i]
-    await db.cards.add({
+    const id = await db.cards.add({
       deckId: deck.id,
       word: s.word,
       meaning: s.meaning,
@@ -113,10 +120,25 @@ export function GenerateCards({ deck, onClose, onMakeDialogue }: Props) {
       roman: s.roman?.trim() || undefined,
       ...newCardDefaults(),
       ...(status === 'known' ? statusPatch('known') : {}),
+      ...(favorite ? favoritePatch(true) : {}),
     })
+    setCreatedIds((prev) => prev.map((v, j) => (j === i ? id : v)))
+    if (favorite) setFavorited((prev) => prev.map((v, j) => (j === i ? true : v)))
     setStates((prev) =>
       prev.map((st, j) => (j === i ? (status === 'known' ? 'known' : 'added') : st)),
     )
+  }
+
+  async function toggleSuggestionFavorite(i: number) {
+    if (states[i] === 'blacklisted') return
+    const existingId = createdIds[i]
+    if (existingId != null) {
+      const nextFav = !favorited[i]
+      await setCardFavorite([existingId], nextFav)
+      setFavorited((prev) => prev.map((v, j) => (j === i ? nextFav : v)))
+    } else if (states[i] === 'pending') {
+      await addCard(i, 'inStudy', true)
+    }
   }
 
   async function blacklistWord(i: number) {
@@ -233,6 +255,20 @@ export function GenerateCards({ deck, onClose, onMakeDialogue }: Props) {
                     )}
                   </div>
                   <div className="s-actions">
+                    {states[i] !== 'blacklisted' && (
+                      <FavoriteButton
+                        active={!!favorited[i]}
+                        word={s.word}
+                        title={
+                          favorited[i]
+                            ? 'Remove from favorites'
+                            : states[i] === 'pending'
+                              ? 'Add to deck & save to favorites'
+                              : 'Save to favorites'
+                        }
+                        onToggle={() => void toggleSuggestionFavorite(i)}
+                      />
+                    )}
                     {states[i] === 'pending' ? (
                       <>
                         <button

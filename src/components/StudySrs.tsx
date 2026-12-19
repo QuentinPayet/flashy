@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db, inRotation, statusPatch, type Card } from '../db'
+import { db, favoritePatch, inRotation, setCardFavorite, statusPatch, type Card, type Deck } from '../db'
 import { DAY, startOfDay } from '../time'
 import { schedule, previewInterval, type Grade } from '../srs'
+import { FavoriteButton } from './FavoriteButton'
 import { Flashcard } from './Flashcard'
 import { useSettings } from '../useSettings'
 import { updateAppBadge } from '../badge'
@@ -24,16 +25,30 @@ interface SessionEntry {
 export function StudySrs({
   deckId,
   drillIds,
+  includeKnown,
+  exitLabel,
   onExit,
 }: {
   deckId?: number
   /** Study exactly these cards, in this order, ignoring due dates — used by
-   *  the dashboard's "drill the hard ones" shortcut. */
+   *  the dashboard's "drill the hard ones" shortcut and Favorites study. */
   drillIds?: number[]
+  /** When drilling explicit card ids, also include cards marked known (e.g.
+   *  when studying a Favorites collection that contains known words). */
+  includeKnown?: boolean
+  exitLabel?: string
   onExit: () => void
 }) {
   const settings = useSettings()
   const deck = useLiveQuery(() => (deckId === undefined ? undefined : db.decks.get(deckId)), [deckId])
+  const allDecks = useLiveQuery(
+    () => (deckId === undefined ? db.decks.toArray() : Promise.resolve([] as Deck[])),
+    [deckId],
+  )
+  const decksById = useMemo(
+    () => new Map((allDecks ?? []).map((d) => [d.id, d])),
+    [allDecks],
+  )
   const newPerSession = settings.newPerSession
   const [queue, setQueue] = useState<Card[] | null>(null)
   const [total, setTotal] = useState(0)
@@ -55,7 +70,7 @@ export function StudySrs({
       let q: Card[]
       if (drillIds) {
         const found = await db.cards.bulkGet(drillIds)
-        q = found.filter((c): c is Card => !!c && inRotation(c))
+        q = found.filter((c): c is Card => !!c && (includeKnown ? !c.ignored : inRotation(c)))
       } else if (deckId !== undefined) {
         const all = (await db.cards.where('deckId').equals(deckId).toArray()).filter(
           inRotation,
@@ -137,7 +152,19 @@ export function StudySrs({
     setTotal((t) => t - 1)
   }
 
-  // Keyboard shortcuts: space = flip, 1-4 = grade, k = known
+  async function toggleFavorite() {
+    if (!current || !queue) return
+    const nextFav = !current.favorite
+    const patch = favoritePatch(nextFav)
+    await setCardFavorite([current.id], nextFav)
+    setQueue((prev) =>
+      prev
+        ? prev.map((c) => (c.id === current.id ? { ...c, ...patch } : c))
+        : prev,
+    )
+  }
+
+  // Keyboard shortcuts: space = flip, 1-4 = grade, k = known, f = favorite
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.key === ' ') {
@@ -147,6 +174,8 @@ export function StudySrs({
         grade(GRADES[Number(e.key) - 1].grade)
       } else if (e.key === 'k') {
         markKnown()
+      } else if (e.key === 'f') {
+        void toggleFavorite()
       } else if (e.key === 'z' || e.key === 'u') {
         undo()
       }
@@ -165,6 +194,8 @@ export function StudySrs({
 
   if (!queue) return null
 
+  const doneLabel = exitLabel ?? (drillIds ? 'Back to dashboard' : 'Back to deck')
+
   if (!current) {
     if (total === 0 && log.length === 0 && knownCount === 0) {
       return (
@@ -173,11 +204,11 @@ export function StudySrs({
           <h2>{drillIds ? 'Nothing to drill' : 'Nothing due'}</h2>
           <p>
             {drillIds
-              ? 'These cards have all been marked known.'
+              ? 'No cards available in this set.'
               : 'No cards are due for review right now. Come back later.'}
           </p>
           <button className="btn primary" onClick={onExit}>
-            {drillIds ? 'Back to dashboard' : 'Back to deck'}
+            {doneLabel}
           </button>
         </div>
       )
@@ -186,11 +217,14 @@ export function StudySrs({
       <SessionSummary
         log={log}
         knownCount={knownCount}
+        exitLabel={doneLabel}
         onExit={onExit}
         onUndo={lastAction ? undo : undefined}
       />
     )
   }
+
+  const currentLanguage = deck?.language ?? decksById.get(current.deckId)?.language
 
   return (
     <div className="study-wrap">
@@ -209,7 +243,8 @@ export function StudySrs({
         dealKey={current.id}
         front={settings.reviewFront}
         mask={settings.maskExample}
-        language={deck?.language}
+        language={currentLanguage}
+        onToggleFavorite={() => void toggleFavorite()}
       />
 
       <div className="grade-row">
@@ -257,15 +292,42 @@ export function StudySrs({
 function SessionSummary({
   log,
   knownCount,
+  exitLabel,
   onExit,
   onUndo,
 }: {
   log: SessionEntry[]
   knownCount: number
+  exitLabel: string
   onExit: () => void
   onUndo?: () => void
 }) {
   const settings = useSettings()
+
+  // Hardest cards: most "again" grades this session
+  const againByCard = new Map<number, { cardId: number; word: string; meaning: string; count: number }>()
+  for (const e of log) {
+    if (e.grade !== 'again') continue
+    const prev = againByCard.get(e.cardId)
+    againByCard.set(e.cardId, {
+      cardId: e.cardId,
+      word: e.word,
+      meaning: e.meaning,
+      count: (prev?.count ?? 0) + 1,
+    })
+  }
+  const hardest = [...againByCard.values()].sort((a, b) => b.count - a.count).slice(0, 5)
+  const hardestIdsKey = hardest.map((h) => h.cardId).join(',')
+  const hardestCards = useLiveQuery(
+    () =>
+      hardest.length > 0
+        ? db.cards.bulkGet(hardest.map((h) => h.cardId))
+        : Promise.resolve([] as (Card | undefined)[]),
+    [hardestIdsKey],
+  )
+  const favById = new Map(
+    (hardestCards ?? []).filter((c): c is Card => !!c).map((c) => [c.id, !!c.favorite]),
+  )
 
   // Streak + today's total from the whole review log (this session included)
   const stats = useLiveQuery(async () => {
@@ -287,19 +349,6 @@ function SessionSummary({
     log.length > 0
       ? Math.round((log.filter((e) => e.grade !== 'again').length / log.length) * 100)
       : null
-
-  // Hardest cards: most "again" grades this session
-  const againByCard = new Map<number, { word: string; meaning: string; count: number }>()
-  for (const e of log) {
-    if (e.grade !== 'again') continue
-    const prev = againByCard.get(e.cardId)
-    againByCard.set(e.cardId, {
-      word: e.word,
-      meaning: e.meaning,
-      count: (prev?.count ?? 0) + 1,
-    })
-  }
-  const hardest = [...againByCard.values()].sort((a, b) => b.count - a.count).slice(0, 5)
 
   const goal = settings.dailyGoal
   const goalDone = stats ? Math.min(stats.reviewsToday, goal) : 0
@@ -350,20 +399,28 @@ function SessionSummary({
       {hardest.length > 0 && (
         <div className="hard-list">
           <div className="eyebrow">Hardest this session</div>
-          {hardest.map((h) => (
-            <div className="hard-row" key={h.word}>
-              <span className="word">{h.word}</span>
-              <span className="meaning">{h.meaning}</span>
-              <span className="again-count">
-                ×{h.count} again
-              </span>
-            </div>
-          ))}
+          {hardest.map((h) => {
+            const isFav = favById.get(h.cardId) ?? false
+            return (
+              <div className="hard-row" key={h.cardId}>
+                <FavoriteButton
+                  active={isFav}
+                  word={h.word}
+                  onToggle={() => void setCardFavorite([h.cardId], !isFav)}
+                />
+                <span className="word">{h.word}</span>
+                <span className="meaning">{h.meaning}</span>
+                <span className="again-count">
+                  ×{h.count} again
+                </span>
+              </div>
+            )
+          })}
         </div>
       )}
 
       <button className="btn primary" onClick={onExit}>
-        Back to deck
+        {exitLabel}
       </button>
       {onUndo && (
         <button className="btn ghost small" onClick={onUndo}>

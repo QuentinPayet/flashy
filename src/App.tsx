@@ -16,10 +16,12 @@ import { StoryPage } from './components/StoryPage'
 import { ListenPage } from './components/ListenPage'
 import { TranslatePage } from './components/TranslatePage'
 import { CommonWordsPage } from './components/CommonWordsPage'
+import { FavoritesPage } from './components/FavoritesPage'
 import { Login } from './components/Login'
 
 export type Route =
   | { name: 'decks' }
+  | { name: 'favorites'; lang?: string }
   | { name: 'dashboard' }
   | { name: 'options' }
   | { name: 'deck'; deckId: number }
@@ -30,11 +32,20 @@ export type Route =
   | { name: 'translate'; deckId: number; sessionId?: number }
   | { name: 'common'; deckId: number }
   | { name: 'drill' }
+  | { name: 'fav-flip' }
+  | { name: 'fav-listen'; deckId: number }
 
 const ROUTE_KEY = 'flashy:route'
-/** Card ids for an ad-hoc drill session, kept out of the URL (there can be
+/** Card ids for an ad-hoc drill/favorites session, kept out of the URL (there can be
  *  dozens) but in sessionStorage so a reload mid-session still works. */
 const DRILL_KEY = 'flashy:drill'
+const DRILL_META_KEY = 'flashy:drill-meta'
+
+interface DrillMeta {
+  from: 'dashboard' | 'favorites'
+  lang?: string
+  includeKnown?: boolean
+}
 
 function loadDrillIds(): number[] {
   try {
@@ -46,16 +57,39 @@ function loadDrillIds(): number[] {
   }
 }
 
+function loadDrillMeta(): DrillMeta {
+  try {
+    const raw = sessionStorage.getItem(DRILL_META_KEY)
+    const parsed = raw ? (JSON.parse(raw) as Partial<DrillMeta>) : null
+    if (parsed && (parsed.from === 'dashboard' || parsed.from === 'favorites')) {
+      return {
+        from: parsed.from,
+        lang: typeof parsed.lang === 'string' ? parsed.lang : undefined,
+        includeKnown: !!parsed.includeKnown,
+      }
+    }
+  } catch {
+    // ignore malformed storage
+  }
+  return { from: 'dashboard' }
+}
+
 function routeToHash(r: Route): string {
   switch (r.name) {
     case 'decks':
       return '#/'
+    case 'favorites':
+      return r.lang ? `#/favorites/${encodeURIComponent(r.lang)}` : '#/favorites'
     case 'dashboard':
       return '#/dashboard'
     case 'options':
       return '#/options'
     case 'drill':
       return '#/drill'
+    case 'fav-flip':
+      return '#/favorites-flip'
+    case 'fav-listen':
+      return `#/favorites-listen/${r.deckId}`
     case 'deck':
       return `#/deck/${r.deckId}`
     case 'study-srs':
@@ -76,9 +110,17 @@ function routeToHash(r: Route): string {
 function hashToRoute(hash: string): Route | null {
   const path = hash.replace(/^#\/?/, '')
   if (path === '' || path === 'decks') return { name: 'decks' }
+  if (path === 'favorites') return { name: 'favorites' }
+  if (path.startsWith('favorites/')) {
+    const lang = decodeURIComponent(path.slice('favorites/'.length))
+    return { name: 'favorites', lang: lang || undefined }
+  }
   if (path === 'dashboard') return { name: 'dashboard' }
   if (path === 'options') return { name: 'options' }
   if (path === 'drill') return { name: 'drill' }
+  if (path === 'favorites-flip') return { name: 'fav-flip' }
+  const fl = path.match(/^favorites-listen\/(\d+)$/)
+  if (fl) return { name: 'fav-listen', deckId: Number(fl[1]) }
   const m = path.match(/^deck\/(\d+)(?:\/(review|flip|story|listen|translate|common)(?:\/(\d+))?)?$/)
   if (m) {
     const deckId = Number(m[1])
@@ -113,7 +155,12 @@ function loadRoute(): Route {
     if ('deckId' in saved && typeof saved.deckId === 'number') {
       return { name: 'deck', deckId: saved.deckId }
     }
-    if (saved.name === 'dashboard' || saved.name === 'options' || saved.name === 'decks') {
+    if (
+      saved.name === 'dashboard' ||
+      saved.name === 'options' ||
+      saved.name === 'decks' ||
+      saved.name === 'favorites'
+    ) {
       return saved
     }
   } catch {
@@ -139,6 +186,7 @@ export default function App() {
     targetWords?: string[]
   } | null>(null)
   const [drillIds, setDrillIds] = useState<number[]>(loadDrillIds)
+  const [drillMeta, setDrillMeta] = useState<DrillMeta>(loadDrillMeta)
   const [authed, setAuthed] = useState<boolean | null>(null)
   const settings = useSettings()
 
@@ -234,7 +282,7 @@ export default function App() {
   if (authed === null) return null
   if (!authed) return <Login onSuccess={() => setAuthed(true)} />
 
-  const navLink = (name: 'decks' | 'dashboard' | 'options', label: string) => (
+  const navLink = (name: 'decks' | 'favorites' | 'dashboard' | 'options', label: string) => (
     <button
       className={`nav-link${route.name === name ? ' active' : ''}`}
       onClick={() => setRoute({ name } as Route)}
@@ -242,6 +290,26 @@ export default function App() {
       {label}
     </button>
   )
+
+  function startCardSession(ids: number[], meta: DrillMeta, nextRoute: Route) {
+    setDrillIds(ids)
+    setDrillMeta(meta)
+    try {
+      sessionStorage.setItem(DRILL_KEY, JSON.stringify(ids))
+      sessionStorage.setItem(DRILL_META_KEY, JSON.stringify(meta))
+    } catch {
+      // ignore storage failures (e.g. private mode)
+    }
+    setRoute(nextRoute)
+  }
+
+  const exitCardSession = () => {
+    if (drillMeta.from === 'favorites') {
+      setRoute({ name: 'favorites', lang: drillMeta.lang })
+    } else {
+      setRoute({ name: 'dashboard' })
+    }
+  }
 
   const inDeckFlow =
     route.name === 'deck' ||
@@ -252,6 +320,9 @@ export default function App() {
     route.name === 'translate' ||
     route.name === 'common'
 
+  const inSessionFlow =
+    route.name === 'drill' || route.name === 'fav-flip' || route.name === 'fav-listen'
+
   return (
     <div className="shell">
       <header className="topbar">
@@ -261,16 +332,17 @@ export default function App() {
         </button>
         <nav className="nav">
           {navLink('decks', 'Home')}
+          {navLink('favorites', 'Favorites')}
           {navLink('dashboard', 'Dashboard')}
           {navLink('options', 'Options')}
         </nav>
         <div className="spacer" />
-        {(inDeckFlow || route.name === 'drill') && (
+        {(inDeckFlow || inSessionFlow) && (
           <button
             className="btn ghost small"
             onClick={() =>
-              route.name === 'drill'
-                ? setRoute({ name: 'dashboard' })
+              inSessionFlow
+                ? exitCardSession()
                 : route.name === 'deck'
                   ? setRoute({ name: 'decks' })
                   : setRoute({ name: 'deck', deckId: (route as { deckId: number }).deckId })
@@ -295,7 +367,42 @@ export default function App() {
               setStoryDraft({ deckId, kind: 'paste' })
               setRoute({ name: 'story', deckId })
             }}
+            onFavorites={(lang) => setRoute({ name: 'favorites', lang })}
             onDashboard={() => setRoute({ name: 'dashboard' })}
+          />
+        </div>
+      )}
+      {route.name === 'favorites' && (
+        <div className="view" key="favorites">
+          <FavoritesPage
+            initialLang={route.lang}
+            onSelectLang={(lang) => setRoute({ name: 'favorites', lang })}
+            onOpenDeck={(deckId) => setRoute({ name: 'deck', deckId })}
+            onStudySrs={(ids, lang) =>
+              startCardSession(
+                ids,
+                { from: 'favorites', lang, includeKnown: true },
+                { name: 'drill' },
+              )
+            }
+            onStudyFlip={(ids, lang) =>
+              startCardSession(
+                ids,
+                { from: 'favorites', lang, includeKnown: true },
+                { name: 'fav-flip' },
+              )
+            }
+            onListen={(deckId, ids, lang) =>
+              startCardSession(
+                ids,
+                { from: 'favorites', lang, includeKnown: true },
+                { name: 'fav-listen', deckId },
+              )
+            }
+            onDialogue={(deckId, targetWords) => {
+              setStoryDraft({ deckId, kind: 'dialogue', targetWords })
+              setRoute({ name: 'story', deckId })
+            }}
           />
         </div>
       )}
@@ -305,21 +412,40 @@ export default function App() {
             onOpenDeck={(deckId) => setRoute({ name: 'deck', deckId })}
             onStudy={(deckId) => setRoute({ name: 'study-srs', deckId })}
             onOpenStory={(deckId, storyId) => setRoute({ name: 'story', deckId, storyId })}
-            onDrill={(ids) => {
-              setDrillIds(ids)
-              try {
-                sessionStorage.setItem(DRILL_KEY, JSON.stringify(ids))
-              } catch {
-                // ignore storage failures (e.g. private mode)
-              }
-              setRoute({ name: 'drill' })
-            }}
+            onDrill={(ids) =>
+              startCardSession(ids, { from: 'dashboard' }, { name: 'drill' })
+            }
           />
         </div>
       )}
       {route.name === 'drill' && (
         <div className="view" key="drill">
-          <StudySrs drillIds={drillIds} onExit={() => setRoute({ name: 'dashboard' })} />
+          <StudySrs
+            drillIds={drillIds}
+            includeKnown={drillMeta.includeKnown}
+            exitLabel={drillMeta.from === 'favorites' ? 'Back to favorites' : 'Back to dashboard'}
+            onExit={exitCardSession}
+          />
+        </div>
+      )}
+      {route.name === 'fav-flip' && (
+        <div className="view" key="fav-flip">
+          <StudyFlip
+            cardIds={drillIds}
+            exitLabel="Back to favorites"
+            onExit={exitCardSession}
+          />
+        </div>
+      )}
+      {route.name === 'fav-listen' && (
+        <div className="view" key={`fav-listen-${route.deckId}`}>
+          <ListenPage
+            deckId={route.deckId}
+            cardIds={drillIds}
+            title="Listen · Favorites"
+            exitLabel="Back to favorites"
+            onExit={exitCardSession}
+          />
         </div>
       )}
       {route.name === 'options' && (

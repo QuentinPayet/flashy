@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { Card } from '../db'
+import { FavoriteButton } from './FavoriteButton'
 import { Icon } from './Icon'
 import { useSettings } from '../useSettings'
 import {
@@ -21,9 +22,20 @@ interface Props {
   mask: boolean
   /** Deck language, e.g. "Indonesian" — enables pronunciation. */
   language?: string
+  /** Toggle favorite on the current card. */
+  onToggleFavorite?: () => void
 }
 
-export function Flashcard({ card, flipped, onFlip, dealKey, front, mask, language }: Props) {
+export function Flashcard({
+  card,
+  flipped,
+  onFlip,
+  dealKey,
+  front,
+  mask,
+  language,
+  onToggleFavorite,
+}: Props) {
   const settings = useSettings()
   const frontIsWord = front === 'word'
   const langCode = language ? langCodeFor(language) : null
@@ -63,10 +75,22 @@ export function Flashcard({ card, flipped, onFlip, dealKey, front, mask, languag
     </button>
   )
 
+  const favBtn = onToggleFavorite && (
+    <FavoriteButton
+      active={!!card.favorite}
+      word={card.word}
+      variant="card"
+      stopPropagation
+      title={card.favorite ? 'Remove from favorites (f)' : 'Save to favorites (f)'}
+      onToggle={onToggleFavorite}
+    />
+  )
+
   return (
     <div className="flashcard-scene" onClick={onFlip}>
       <div className={`flashcard dealt${flipped ? ' flipped' : ''}`} key={dealKey}>
         <div className="face front">
+          {favBtn}
           {frontIsWord && settings.showEmoji && card.emoji && (
             <div className="card-emoji">{card.emoji}</div>
           )}
@@ -81,6 +105,7 @@ export function Flashcard({ card, flipped, onFlip, dealKey, front, mask, languag
           <div className="hint">tap or press space to flip</div>
         </div>
         <div className="face back">
+          {favBtn}
           {settings.showEmoji && card.emoji && <div className="card-emoji">{card.emoji}</div>}
           <div className="word">
             {card.word}

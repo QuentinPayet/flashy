@@ -39,6 +39,7 @@ export function ExportCards({ deck, cards, onClose }: Props) {
   const [columns, setColumns] = useState<ExportColumn[]>(DEFAULT_COLUMNS)
   const [format, setFormat] = useState<Format>('csv')
   const [minLookups, setMinLookups] = useState(0)
+  const [favoritesOnly, setFavoritesOnly] = useState(false)
 
   const counts = STATUSES.reduce<Record<Status, number>>(
     (acc, s) => {
@@ -49,7 +50,12 @@ export function ExportCards({ deck, cards, onClose }: Props) {
   )
 
   const selected = cards
-    .filter((c) => statuses.has(cardStatus(c)) && (c.lookups ?? 0) >= minLookups)
+    .filter(
+      (c) =>
+        statuses.has(cardStatus(c)) &&
+        (c.lookups ?? 0) >= minLookups &&
+        (!favoritesOnly || !!c.favorite),
+    )
     .sort((a, b) => a.createdAt - b.createdAt)
 
   // Keep the export in the order the column list shows, not the order they
@@ -76,6 +82,7 @@ export function ExportCards({ deck, cards, onClose }: Props) {
 
   /** A short word for the filename: what this selection actually is. */
   function scopeName(): string {
+    if (favoritesOnly) return 'favorites'
     if (statuses.size === STATUSES.length) return 'all'
     if (sameSet(VOCAB)) return 'words'
     if (sameSet(UNKNOWN)) return 'unknown'
@@ -150,6 +157,16 @@ export function ExportCards({ deck, cards, onClose }: Props) {
             />
             <span>time(s)</span>
           </label>
+          {cards.some((c) => c.favorite) && (
+            <label className="check-wrap export-fav-filter">
+              <input
+                type="checkbox"
+                checked={favoritesOnly}
+                onChange={(e) => setFavoritesOnly(e.target.checked)}
+              />
+              <span>Favorites only ({cards.filter((c) => c.favorite).length})</span>
+            </label>
+          )}
         </div>
 
         <div className="export-block">

@@ -56,6 +56,7 @@ export interface HomeLanguageSummary {
   words14d: number
   secs14d: number
   storyCount: number
+  favoriteCount: number
   latestStories: HomeStoryItem[]
   lastActivity: number
 }
@@ -214,6 +215,7 @@ export function buildLanguageHomeSummaries(
       words14d,
       secs14d,
       storyCount: stories.length,
+      favoriteCount: allCards.filter((c) => c.favorite).length,
       latestStories,
       lastActivity,
     }

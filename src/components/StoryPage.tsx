@@ -4,10 +4,12 @@ import { useDeck } from '../useDeck'
 import { useReadingTimer } from '../useReadingTimer'
 import {
   db,
+  favoritePatch,
   inRotation,
   isCasual,
   newCardDefaults,
   recordWordTap,
+  setCardFavorite,
   setCardStatus,
   statusOf,
   statusPatch,
@@ -86,8 +88,19 @@ import {
   speechSupported,
   stopSpeaking,
 } from '../speech'
+import { FavoriteButton } from './FavoriteButton'
 import { Icon } from './Icon'
 import { PromptPreview, type PromptPreviewData } from './PromptPreview'
+import { WordTriageBubbles, WordTriageToast, type TriageToastData } from './WordTriageBubbles'
+import {
+  TRIAGE_HOLD_MS,
+  TRIAGE_MOUSE_DRAG_PX,
+  TRIAGE_TOUCH_SLOP_PX,
+  computeTriageLayout,
+  hitTestTriage,
+  type TriageAction,
+  type TriageLayout,
+} from '../wordTriage'
 import { familyStems, rootCandidates } from '../lemma'
 import { familySections, listFamily, type FamilyList, type FamilyStatus } from '../family'
 import { buildLexicon, defKey, nameTokens, splitSentences, tokenizeWords, countWords } from '../text'
@@ -368,6 +381,31 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     data: PromptPreviewData
     reroll?: () => void
   } | null>(null)
+  // Press-and-drag radial triage bubbles around a word.
+  const [triage, setTriage] = useState<{
+    tok: string
+    display: string
+    key: string
+    wordIdx: number
+    sentence?: string
+    layout: TriageLayout
+    activeAction: TriageAction | null
+  } | null>(null)
+  const [triageToast, setTriageToast] = useState<TriageToastData | null>(null)
+  const triageUndoRef = useRef<(() => Promise<void>) | null>(null)
+  const triageToastTimerRef = useRef(0)
+  const triageCleanupRef = useRef<(() => void) | null>(null)
+  const suppressClickUntilRef = useRef(0)
+  useEffect(() => {
+    return () => {
+      triageCleanupRef.current?.()
+      if (triageToastTimerRef.current) clearTimeout(triageToastTimerRef.current)
+    }
+  }, [])
+  useEffect(() => {
+    triageCleanupRef.current?.()
+    setTriage(null)
+  }, [story?.id])
 
   const settings = useSettings()
   const length = settings.storyLength ?? 2000
@@ -2096,6 +2134,10 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
   // Every tap that resolves to a card also bumps that card's lookup count — the
   // "struggle" signal used to sort the deck.
   function onWordTap(token: string, wordIdx: number) {
+    if (Date.now() < suppressClickUntilRef.current) {
+      suppressClickUntilRef.current = 0
+      return
+    }
     if (marking) {
       setMarking(false)
       setBookmark(wordIdx)
@@ -2293,8 +2335,9 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     emoji?: string,
     example?: string,
     exampleTranslation?: string,
-  ) {
-    await db.cards.add({
+    favorite = false,
+  ): Promise<number> {
+    return db.cards.add({
       deckId,
       word,
       meaning,
@@ -2304,7 +2347,318 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
       emoji: emoji || undefined,
       ...newCardDefaults(),
       ...statusPatch(status),
+      ...(favorite ? favoritePatch(true) : {}),
     })
+  }
+
+  function showTriageToast(word: string, actionLabel: string, undo?: () => Promise<void>) {
+    if (triageToastTimerRef.current) clearTimeout(triageToastTimerRef.current)
+    triageUndoRef.current = undo ?? null
+    setTriageToast({ id: Date.now(), word, actionLabel, canUndo: !!undo })
+    triageToastTimerRef.current = window.setTimeout(() => {
+      setTriageToast(null)
+      triageUndoRef.current = null
+    }, 4000)
+  }
+
+  async function undoTriage() {
+    const fn = triageUndoRef.current
+    triageUndoRef.current = null
+    if (triageToastTimerRef.current) clearTimeout(triageToastTimerRef.current)
+    setTriageToast(null)
+    if (fn) await fn()
+  }
+
+  /** Commit a single-gesture radial (or keyboard) triage action for a word.
+   *  Unlike `onWordTap`, dragging directly to Known or Ignore never pollutes
+   *  struggle/lookup metrics. */
+  async function commitTriageAction(token: string, wordIdx: number, action: TriageAction) {
+    const key = defKey(token)
+    if (!key || !/\p{L}/u.test(key) || nameKeys.has(key)) return
+    const display = token.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+    const deckKey = resolveDeckKey(key)
+    const card = deckKey ? cardByKey.get(deckKey) : undefined
+    const def = defs.get(key)
+    const si = layout.wordToSentence[wordIdx]
+    const sentence = si != null ? sentences[si]?.trim() : undefined
+    const sentenceTr = sentence ? story?.sentenceNotes?.[sentence]?.translation : undefined
+
+    const word = def?.word || display
+    const meaning = def?.meaning || card?.meaning || ''
+    const roman = romanFor(word, def?.roman || card?.roman)
+    const emoji = def?.emoji || card?.emoji
+
+    // Patch newly-added unglossed words asynchronously so dragging never waits
+    // for the network.
+    const backfillMeaning = (cardId: number) => {
+      if (meaning || !deck) return
+      void defineWord({ deck, word: display, sentence })
+        .then(async (res) => {
+          const patch: Partial<Card> = { meaning: res.meaning }
+          if (res.roman) patch.roman = res.roman
+          if (res.emoji) patch.emoji = res.emoji
+          await db.cards.update(cardId, patch)
+          if (story?.id != null) {
+            const rec = await db.stories.get(story.id)
+            if (rec && !(rec.glossary ?? []).some((g) => defKey(g.word) === key)) {
+              const glossary = [
+                ...(rec.glossary ?? []),
+                {
+                  word: display,
+                  meaning: res.meaning,
+                  isNew: res.isContentWord,
+                  roman: res.roman || undefined,
+                  emoji: res.emoji || undefined,
+                  root: res.root || undefined,
+                  rootMeaning: res.rootMeaning || undefined,
+                  band: bandOf(res.band),
+                },
+              ]
+              await db.stories.update(story.id, { glossary })
+              setStory((cur) => (cur && cur.id === story.id ? { ...cur, glossary } : cur))
+            }
+          }
+        })
+        .catch(() => {})
+    }
+
+    if (action === 'favorite') {
+      if (card) {
+        const prevFav = !!card.favorite
+        const prevAt = card.favoritedAt
+        await setCardFavorite([card.id], !prevFav)
+        showTriageToast(card.word, prevFav ? 'Unstarred' : '★ Starred', async () => {
+          await db.cards.update(card.id, { favorite: prevFav, favoritedAt: prevAt })
+        })
+      } else {
+        const addedId = await addWord(word, meaning, 'inStudy', roman, emoji, sentence, sentenceTr, true)
+        void recordWordTap(deckId, key)
+        backfillMeaning(addedId)
+        showTriageToast(word, 'Study + ★', async () => {
+          await db.cards.delete(addedId)
+        })
+      }
+      return
+    }
+
+    const label = action === 'known' ? 'Known' : action === 'inStudy' ? 'Studying' : 'Ignored'
+    if (card) {
+      if (statusOf(card) === action) return
+      const prev = {
+        known: card.known,
+        ignored: card.ignored,
+        auto: card.auto,
+        statusAt: card.statusAt,
+      }
+      await setCardStatus([card.id], action)
+      if (action === 'inStudy') void recordWordTap(deckId, key)
+      showTriageToast(card.word, label, async () => {
+        await db.cards.update(card.id, prev)
+      })
+    } else {
+      const addedId = await addWord(word, meaning, action, roman, emoji, sentence, sentenceTr)
+      if (action === 'inStudy') void recordWordTap(deckId, key)
+      backfillMeaning(addedId)
+      showTriageToast(word, label, async () => {
+        await db.cards.delete(addedId)
+      })
+    }
+  }
+
+  /** Delegated press-and-drag handler on `.story-body` (1 listener for the
+   *  whole chapter instead of thousands of per-word listeners). */
+  function onBodyPointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    if (e.button !== 0 || marking || selected || !story) return
+    const btn = (e.target as Element | null)?.closest<HTMLButtonElement>('.story-word')
+    if (!btn) return
+    const tok = btn.dataset.tok
+    const wordIdx = Number(btn.dataset.wordIdx)
+    if (!tok || !Number.isFinite(wordIdx) || wordIdx < 0) return
+    const key = defKey(tok)
+    if (!key || !/\p{L}/u.test(key) || nameKeys.has(key)) return
+
+    const display = tok.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+    const si = layout.wordToSentence[wordIdx]
+    const sentence = si != null ? sentences[si]?.trim() : undefined
+    const rect = btn.getBoundingClientRect()
+    const anchorX = rect.left + rect.width / 2
+    const anchorY = rect.top + rect.height / 2
+    const startX = e.clientX
+    const startY = e.clientY
+    const pointerId = e.pointerId
+    const isTouch = e.pointerType === 'touch' || e.pointerType === 'pen'
+
+    const deckKey = resolveDeckKey(key)
+    const card = deckKey ? cardByKey.get(deckKey) : undefined
+    const curStatus = card ? statusOf(card) : null
+    const disabled = new Set<TriageAction>()
+    if (curStatus === 'known') disabled.add('known')
+    if (curStatus === 'inStudy') disabled.add('inStudy')
+    if (curStatus === 'ignored') disabled.add('ignored')
+
+    triageCleanupRef.current?.()
+
+    let active = false
+    let activeLayout: TriageLayout | null = null
+    let currentAction: TriageAction | null = null
+    let holdTimer = 0
+
+    const openTriage = (px: number, py: number) => {
+      if (active) return
+      active = true
+      suppressClickUntilRef.current = Date.now() + 600
+      if (isTouch && typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+        try {
+          navigator.vibrate(10)
+        } catch {
+          // ignore vibrate restrictions
+        }
+      }
+      activeLayout = computeTriageLayout(anchorX, anchorY, window.innerWidth, window.innerHeight)
+      currentAction = hitTestTriage(px, py, activeLayout, disabled)
+      setTriage({
+        tok,
+        display,
+        key,
+        wordIdx,
+        sentence,
+        layout: activeLayout,
+        activeAction: currentAction,
+      })
+      if (!defs.get(key) && !card) {
+        void lookupMissing(display, key, sentence)
+      }
+    }
+
+    const cleanup = () => {
+      if (holdTimer) {
+        clearTimeout(holdTimer)
+        holdTimer = 0
+      }
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onCancel)
+      window.removeEventListener('touchmove', onTouchMove)
+      if (triageCleanupRef.current === cleanup) triageCleanupRef.current = null
+    }
+
+    const onTouchMove = (te: TouchEvent) => {
+      if (active && te.cancelable) te.preventDefault()
+    }
+
+    const onMove = (pe: PointerEvent) => {
+      if (pe.pointerId !== pointerId) return
+      const dist = Math.hypot(pe.clientX - startX, pe.clientY - startY)
+      if (!active) {
+        if (isTouch) {
+          // Finger moved before hold completed — let native scrolling win.
+          if (dist >= TRIAGE_TOUCH_SLOP_PX) cleanup()
+        } else if (dist >= TRIAGE_MOUSE_DRAG_PX) {
+          if (holdTimer) {
+            clearTimeout(holdTimer)
+            holdTimer = 0
+          }
+          openTriage(pe.clientX, pe.clientY)
+        }
+        return
+      }
+      if (!activeLayout) return
+      const next = hitTestTriage(pe.clientX, pe.clientY, activeLayout, disabled)
+      if (next !== currentAction) {
+        currentAction = next
+        if (next && isTouch && typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+          try {
+            navigator.vibrate(6)
+          } catch {
+            // ignore
+          }
+        }
+        setTriage((cur) => (cur ? { ...cur, activeAction: next } : cur))
+      }
+    }
+
+    const onUp = (pe: PointerEvent) => {
+      if (pe.pointerId !== pointerId) return
+      const wasActive = active
+      const chosen = currentAction
+      cleanup()
+      if (wasActive) {
+        suppressClickUntilRef.current = Date.now() + 400
+        setTriage(null)
+        if (chosen) void commitTriageAction(tok, wordIdx, chosen)
+      }
+    }
+
+    const onCancel = (pe: PointerEvent) => {
+      if (pe.pointerId !== pointerId) return
+      const wasActive = active
+      cleanup()
+      if (wasActive) {
+        suppressClickUntilRef.current = Date.now() + 400
+        setTriage(null)
+      }
+    }
+
+    holdTimer = window.setTimeout(
+      () => openTriage(startX, startY),
+      isTouch ? TRIAGE_HOLD_MS : 150,
+    )
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onCancel)
+    if (isTouch) {
+      window.addEventListener('touchmove', onTouchMove, { passive: false })
+    }
+    triageCleanupRef.current = cleanup
+  }
+
+  function onBodyContextMenu(e: React.MouseEvent<HTMLDivElement>) {
+    if ((e.target as Element | null)?.closest('.story-word')) {
+      e.preventDefault()
+    }
+  }
+
+  function onBodyKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    if (e.metaKey || e.ctrlKey || e.altKey || marking || selected) return
+    const btn = (e.target as Element | null)?.closest<HTMLButtonElement>('.story-word')
+    if (!btn) return
+    const k = e.key.toLowerCase()
+    const action: TriageAction | null =
+      k === 'k' ? 'known' : k === 's' ? 'inStudy' : k === 'i' ? 'ignored' : k === 'f' ? 'favorite' : null
+    if (!action) return
+    const tok = btn.dataset.tok
+    const wordIdx = Number(btn.dataset.wordIdx)
+    if (!tok || !Number.isFinite(wordIdx) || wordIdx < 0) return
+    e.preventDefault()
+    void commitTriageAction(tok, wordIdx, action)
+  }
+
+  /** Star or unstar a word from the story reader. If the word isn't in the deck
+   *  yet, starring saves it into study as a favorite in one tap — zero friction. */
+  async function toggleStoryFavorite(opts: {
+    card?: Card
+    word: string
+    meaning?: string
+    roman?: string
+    emoji?: string
+    example?: string
+    exampleTranslation?: string
+  }) {
+    if (opts.card) {
+      await setCardFavorite([opts.card.id], !opts.card.favorite)
+      return
+    }
+    if (!opts.meaning?.trim()) return
+    await addWord(
+      opts.word,
+      opts.meaning,
+      'inStudy',
+      opts.roman,
+      opts.emoji,
+      opts.example,
+      opts.exampleTranslation,
+      true,
+    )
   }
 
   // Today's word-bank changes, for the header: words moved to known today,
@@ -3980,8 +4334,11 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
           )}
           <div
             ref={storyBodyRef}
-            className={`story-body${marking ? ' marking' : ''}${isScriptView ? ' is-dialogue' : ''}${showToneMarks ? ' has-tone-marks' : ''}`}
+            className={`story-body${marking ? ' marking' : ''}${isScriptView ? ' is-dialogue' : ''}${showToneMarks ? ' has-tone-marks' : ''}${triage ? ' is-triaging' : ''}`}
             style={{ fontSize: `${17 * settings.storyFontScale}px` }}
+            onPointerDown={onBodyPointerDown}
+            onContextMenu={onBodyContextMenu}
+            onKeyDown={onBodyKeyDown}
           >
             {paraGroups.map(({ paraIdx, sentenceIndices, isScene, speakerPrefixLen, speakerColor }) => (
               <div key={paraIdx} className={`story-para${isScene ? ' is-scene-header' : ''}`}>
@@ -4081,8 +4438,10 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                                       }
                                     : undefined
                                 }
-                                className={`story-word${cls}${t.quoted ? ' story-quoted' : ''}${isSpeaker ? ' story-speaker' : ''}`}
+                                className={`story-word${cls}${t.quoted ? ' story-quoted' : ''}${isSpeaker ? ' story-speaker' : ''}${triage?.wordIdx === t.wordIdx ? ' is-triaging' : ''}`}
                                 data-speaker-color={isSpeaker && speakerColor != null ? speakerColor : undefined}
+                                data-word-idx={t.wordIdx}
+                                data-tok={t.tok}
                                 onClick={() => onWordTap(t.tok, t.wordIdx)}
                               >
                                 {emoji && (
@@ -4137,6 +4496,12 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                     {markedKnown.map((c) => (
                       <li key={c.id}>
                         <b>{c.word}</b> <span>{c.meaning}</span>
+                        <FavoriteButton
+                          active={!!c.favorite}
+                          word={c.word}
+                          variant="chip"
+                          onToggle={() => void setCardFavorite([c.id], !c.favorite)}
+                        />
                       </li>
                     ))}
                   </ul>
@@ -4149,6 +4514,12 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                     {markedStudy.map((c) => (
                       <li key={c.id}>
                         <b>{c.word}</b> <span>{c.meaning}</span>
+                        <FavoriteButton
+                          active={!!c.favorite}
+                          word={c.word}
+                          variant="chip"
+                          onToggle={() => void setCardFavorite([c.id], !c.favorite)}
+                        />
                       </li>
                     ))}
                   </ul>
@@ -4311,31 +4682,61 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
               <div className="eyebrow">New words in this story</div>
               <div className="chip-list">
                 {newWords.map((w) => {
+                  const chipKey = defKey(w.word)
+                  const chipCard = cardByKey.get(chipKey)
                   const chipRoman = romanFor(w.word, w.roman)
+                  const storyExample = () => {
+                    const idx = firstAt.get(chipKey)
+                    const si = idx != null ? layout.wordToSentence[idx] : undefined
+                    const ex = si != null ? sentences[si]?.trim() : undefined
+                    const exTr = ex ? story.sentenceNotes?.[ex]?.translation : undefined
+                    return { ex, exTr }
+                  }
                   return (
                     <span key={w.word} className="chip">
                       {w.emoji && <span className="chip-emoji">{w.emoji}</span>}
                       {w.word}
                       {chipRoman && <span className="chip-roman">{chipRoman}</span>}
                       <em>{w.meaning}</em>
-                      {deckKeys.has(defKey(w.word)) ? (
+                      <FavoriteButton
+                        active={!!chipCard?.favorite}
+                        word={w.word}
+                        variant="chip"
+                        title={
+                          chipCard?.favorite
+                            ? `Remove “${w.word}” from favorites`
+                            : chipCard
+                              ? `Save “${w.word}” to favorites`
+                              : `Save “${w.word}” to deck & favorites`
+                        }
+                        onToggle={() => {
+                          const { ex, exTr } = storyExample()
+                          void toggleStoryFavorite({
+                            card: chipCard,
+                            word: w.word,
+                            meaning: w.meaning,
+                            roman: chipRoman,
+                            emoji: w.emoji,
+                            example: ex,
+                            exampleTranslation: exTr,
+                          })
+                        }}
+                      />
+                      {deckKeys.has(chipKey) ? (
                         <b className="chip-added">✓</b>
                       ) : (
                         <button
                           className="add-word"
                           title={`Add “${w.word}” to the deck`}
                           onClick={() => {
-                            const idx = firstAt.get(defKey(w.word))
-                            const si = idx != null ? layout.wordToSentence[idx] : undefined
-                            const ex = si != null ? sentences[si]?.trim() : undefined
-                            const exTr = ex ? story.sentenceNotes?.[ex]?.translation : undefined
+                            const { ex, exTr } = storyExample()
                             void addWord(w.word, w.meaning, 'inStudy', chipRoman, w.emoji, ex, exTr)
                           }}
                         >
                           +
                         </button>
                       )}
-                      {!deckKeys.has(defKey(w.word)) && (
+                      {!deckKeys.has(chipKey) && (
                         <button
                           className="add-word ignore"
                           title={`Ignore “${w.word}” — not vocabulary, just stop flagging it as new`}
@@ -4351,6 +4752,52 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
             </div>
           )}
         </div>
+      )}
+
+      {story && triage && (() => {
+        const deckKey = resolveDeckKey(triage.key)
+        const card = deckKey ? cardByKey.get(deckKey) : undefined
+        const def = defs.get(triage.key)
+        const curStatus = card ? statusOf(card) : null
+        const disabled = new Set<TriageAction>()
+        if (curStatus === 'known') disabled.add('known')
+        if (curStatus === 'inStudy') disabled.add('inStudy')
+        if (curStatus === 'ignored') disabled.add('ignored')
+        const word = def?.word || triage.display
+        const meaning = def?.meaning || card?.meaning || ''
+        const roman = romanFor(word, def?.roman || card?.roman)
+        const rootLabel =
+          card && defKey(card.word) !== triage.key
+            ? `→ ${card.word}`
+            : def?.root && defKey(def.root) !== triage.key
+              ? `→ ${def.root}`
+              : undefined
+        return (
+          <WordTriageBubbles
+            layout={triage.layout}
+            word={word}
+            roman={roman}
+            meaning={meaning}
+            rootLabel={rootLabel}
+            loading={!meaning && !def && !card}
+            currentStatus={curStatus}
+            isFavorite={!!card?.favorite}
+            activeAction={triage.activeAction}
+            disabledActions={disabled}
+            colorVars={storyColorVars(settings.storyColors)}
+          />
+        )
+      })()}
+      {story && (
+        <WordTriageToast
+          toast={triageToast}
+          onUndo={() => void undoTriage()}
+          onDismiss={() => {
+            if (triageToastTimerRef.current) clearTimeout(triageToastTimerRef.current)
+            setTriageToast(null)
+            triageUndoRef.current = null
+          }}
+        />
       )}
 
       {selected && familyRoot && (() => {
@@ -4425,7 +4872,9 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                 {sections.map((sec) => (
                   <div key={sec.group} className="family-group">
                     {saved && <div className="family-group-label">{sec.label}</div>}
-                    {sec.rows.map((r) => (
+                    {sec.rows.map((r) => {
+                      const famCard = cardByKey.get(r.key)
+                      return (
                       <div key={r.key} className="family-row">
                         <button
                           className="family-row-main"
@@ -4440,16 +4889,32 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                             </span>
                           )}
                         </button>
-                        {r.status === 'none' && (
-                          <button
-                            className="family-add"
-                            aria-label={`Add ${r.word} to your deck`}
-                            title="Add to your deck, in study"
-                            onClick={() => addWord(r.word, r.meaning, 'inStudy')}
-                          >
-                            +
-                          </button>
-                        )}
+                        <div className="family-row-actions">
+                          <FavoriteButton
+                            active={!!famCard?.favorite}
+                            word={r.word}
+                            variant="chip"
+                            onToggle={() =>
+                              void toggleStoryFavorite({
+                                card: famCard,
+                                word: r.word,
+                                meaning: r.meaning,
+                                example: r.example,
+                                exampleTranslation: r.exampleTranslation,
+                              })
+                            }
+                          />
+                          {r.status === 'none' && (
+                            <button
+                              className="family-add"
+                              aria-label={`Add ${r.word} to your deck`}
+                              title="Add to your deck, in study"
+                              onClick={() => addWord(r.word, r.meaning, 'inStudy')}
+                            >
+                              +
+                            </button>
+                          )}
+                        </div>
                         {familyRow === r.key && r.example && (
                           <div className="family-example">
                             {r.example}
@@ -4457,7 +4922,8 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                           </div>
                         )}
                       </div>
-                    ))}
+                      )
+                    })}
                   </div>
                 ))}
               </div>
@@ -4544,6 +5010,49 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                       {s.key === 'inStudy' ? 'Study' : s.label}
                     </button>
                   ))
+                )}
+                {activeChar ? (
+                  <FavoriteButton
+                    active={!!activeCharCard?.favorite}
+                    word={activeChar}
+                    variant="thumb"
+                    disabled={!activeCharCard && !activeCharMeaning}
+                    onToggle={() =>
+                      void toggleStoryFavorite({
+                        card: activeCharCard,
+                        word: activeChar,
+                        meaning: activeCharMeaning,
+                        roman: activeCharPinyin,
+                      })
+                    }
+                  />
+                ) : (
+                  !selected.isName && (
+                    <FavoriteButton
+                      active={!!selectedCard?.favorite}
+                      word={selected.word}
+                      variant="thumb"
+                      disabled={!selectedCard && (!!selected.loading || !selected.meaning)}
+                      title={
+                        selectedCard?.favorite
+                          ? 'Remove from favorites'
+                          : selectedCard
+                            ? 'Save to favorites'
+                            : 'Save to deck & favorites'
+                      }
+                      onToggle={() =>
+                        void toggleStoryFavorite({
+                          card: selectedCard,
+                          word: selected.word,
+                          meaning: selected.meaning,
+                          roman: selectedRoman,
+                          emoji: selected.emoji,
+                          example: selected.sentence,
+                          exampleTranslation: selectedSentenceNote?.translation,
+                        })
+                      }
+                    />
+                  )
                 )}
                 {canRead && (
                   <button
@@ -4636,6 +5145,29 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                           ? 'Known'
                           : 'In study'}
                     </span>
+                  )}
+                  {!thumb && (
+                    <FavoriteButton
+                      active={!!activeCharCard?.favorite}
+                      word={activeChar}
+                      className="word-sheet-fav"
+                      disabled={!activeCharCard && !activeCharMeaning}
+                      title={
+                        activeCharCard?.favorite
+                          ? 'Remove from favorites'
+                          : activeCharCard
+                            ? 'Save to favorites'
+                            : 'Save character to deck & favorites'
+                      }
+                      onToggle={() =>
+                        void toggleStoryFavorite({
+                          card: activeCharCard,
+                          word: activeChar,
+                          meaning: activeCharMeaning,
+                          roman: activeCharPinyin,
+                        })
+                      }
+                    />
                   )}
                 </div>
                 {activeCharPinyin && <div className="word-sheet-roman">{activeCharPinyin}</div>}
@@ -4805,6 +5337,32 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                 >
                   {selectedFreq.label}
                 </span>
+              )}
+              {!thumb && !selected.isName && (
+                <FavoriteButton
+                  active={!!selectedCard?.favorite}
+                  word={selected.word}
+                  className="word-sheet-fav"
+                  disabled={!selectedCard && (!!selected.loading || !selected.meaning)}
+                  title={
+                    selectedCard?.favorite
+                      ? 'Remove from favorites'
+                      : selectedCard
+                        ? 'Save to favorites to study later'
+                        : 'Save to deck & favorites to study later'
+                  }
+                  onToggle={() =>
+                    void toggleStoryFavorite({
+                      card: selectedCard,
+                      word: selected.word,
+                      meaning: selected.meaning,
+                      roman: selectedRoman,
+                      emoji: selected.emoji,
+                      example: selected.sentence,
+                      exampleTranslation: selectedSentenceNote?.translation,
+                    })
+                  }
+                />
               )}
             </div>
             {selectedRoman && <div className="word-sheet-roman">{selectedRoman}</div>}

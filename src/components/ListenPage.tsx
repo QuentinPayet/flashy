@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
+import { useLiveQuery } from 'dexie-react-hooks'
 import { useDeck } from '../useDeck'
-import { bumpListening, inRotation } from '../db'
+import { bumpListening, db, inRotation, setCardFavorite, type Card } from '../db'
 import { useFlushLoop } from '../useFlushLoop'
 import { startOfToday } from '../time'
+import { FavoriteButton } from './FavoriteButton'
 import { Icon } from './Icon'
 import {
   loadVoices,
@@ -17,10 +19,14 @@ import {
 
 interface Props {
   deckId: number
+  /** Play an explicit set of cards (e.g. a language's Favorites collection). */
+  cardIds?: number[]
+  title?: string
+  exitLabel?: string
   onExit: () => void
 }
 
-type Scope = 'all' | 'learning' | 'lookups'
+type Scope = 'all' | 'learning' | 'lookups' | 'favorites'
 
 /** How many of the most-tapped words the "hardest" scope plays. */
 const TOP_LOOKUPS = 20
@@ -180,8 +186,17 @@ function useListeningTimer(deckId: number, playing: boolean) {
   })
 }
 
-export function ListenPage({ deckId, onExit }: Props) {
+export function ListenPage({ deckId, cardIds, title, exitLabel, onExit }: Props) {
   const { deck, cards, langCode } = useDeck(deckId)
+  const explicitIdsKey = cardIds?.join(',') ?? ''
+  const explicitCards = useLiveQuery(
+    async () => {
+      if (!cardIds) return undefined
+      const found = await db.cards.bulkGet(cardIds)
+      return found.filter((c): c is Card => !!c && !c.ignored)
+    },
+    [explicitIdsKey],
+  )
 
   const [options, setOptions] = useState<ListenOptions>(() => loadOptions(deckId))
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([])
@@ -232,16 +247,20 @@ export function ListenPage({ deckId, onExit }: Props) {
 
   // The "hardest" scope plays the words you tapped for a definition most often
   // while reading, hardest first — the rest keep the deck's own order.
-  const scoped =
-    options.scope === 'lookups'
+  const scoped = cardIds
+    ? (explicitCards ?? [])
+    : options.scope === 'lookups'
       ? (cards ?? [])
           .filter((c) => (c.lookups ?? 0) > 0)
           .sort((a, b) => (b.lookups ?? 0) - (a.lookups ?? 0) || a.word.localeCompare(b.word))
           .slice(0, TOP_LOOKUPS)
-      : (cards ?? []).filter((c) => (options.scope === 'all' ? !c.ignored : inRotation(c)))
+      : options.scope === 'favorites'
+        ? (cards ?? []).filter((c) => !!c.favorite && !c.ignored)
+        : (cards ?? []).filter((c) => (options.scope === 'all' ? !c.ignored : inRotation(c)))
   const anyLookups = (cards ?? []).some((c) => (c.lookups ?? 0) > 0)
+  const anyFavorites = (cards ?? []).some((c) => !!c.favorite && !c.ignored)
 
-  if (!deck || !cards) return null
+  if (!deck || !cards || (cardIds && !explicitCards)) return null
 
   const targetVoices = voicesFor(voices, langCode)
   const englishVoices = voicesFor(voices, 'en')
@@ -335,7 +354,7 @@ export function ListenPage({ deckId, onExit }: Props) {
         <h2>No speech support</h2>
         <p>This browser doesn't support the Web Speech API, so audio mode isn't available.</p>
         <button className="btn primary" onClick={onExit}>
-          Back to deck
+          {exitLabel ?? 'Back to deck'}
         </button>
       </div>
     )
@@ -344,10 +363,17 @@ export function ListenPage({ deckId, onExit }: Props) {
   return (
     <>
       <div className="page-head">
-        <h1>Listen</h1>
+        <h1>{title ?? 'Listen'}</h1>
         <span className="sub">
-          {deck.name} · {scoped.length} {scoped.length === 1 ? 'word' : 'words'}{' '}
-          {options.scope === 'lookups' ? 'you keep looking up' : 'in rotation'}
+          {cardIds ? deck.language : deck.name} · {scoped.length}{' '}
+          {scoped.length === 1 ? 'word' : 'words'}{' '}
+          {cardIds
+            ? 'favorited'
+            : options.scope === 'lookups'
+              ? 'you keep looking up'
+              : options.scope === 'favorites'
+                ? 'favorited'
+                : 'in rotation'}
         </span>
       </div>
 
@@ -355,11 +381,17 @@ export function ListenPage({ deckId, onExit }: Props) {
         <div className="listen-stage">
           {current ? (
             <>
+              <FavoriteButton
+                active={!!current.favorite}
+                word={current.word}
+                variant="card"
+                onToggle={() => void setCardFavorite([current.id], !current.favorite)}
+              />
               {current.emoji && <div className="listen-emoji">{current.emoji}</div>}
               <div className="listen-word">{current.word}</div>
               <div className="listen-meaning">{current.meaning}</div>
               {current.example.trim() && <div className="listen-example">{current.example}</div>}
-              {options.scope === 'lookups' && (
+              {!cardIds && options.scope === 'lookups' && (
                 <div className="listen-lookups">
                   👁 looked up {current.lookups}× while reading
                 </div>
@@ -374,7 +406,9 @@ export function ListenPage({ deckId, onExit }: Props) {
             <div className="listen-meaning">
               {options.scope === 'lookups'
                 ? 'No looked-up words yet.'
-                : 'No words in scope.'}
+                : options.scope === 'favorites'
+                  ? 'No favorited words in this deck yet.'
+                  : 'No words in scope.'}
             </div>
           )}
         </div>
@@ -471,28 +505,37 @@ export function ListenPage({ deckId, onExit }: Props) {
             </select>
           </div>
 
-          <div className="field">
-            <label htmlFor="listen-scope">Words in scope</label>
-            <select
-              id="listen-scope"
-              value={options.scope}
-              onChange={(e) => {
-                stop()
-                saveOptions({ scope: e.target.value as Scope })
-              }}
-            >
-              <option value="all">All words</option>
-              <option value="learning">Learning only (skip known)</option>
-              <option value="lookups">Hardest {TOP_LOOKUPS} (most looked up)</option>
-            </select>
-            {options.scope === 'lookups' && (
-              <p className="note">
-                {anyLookups
-                  ? `The ${scoped.length} ${scoped.length === 1 ? 'word' : 'words'} you tapped for a definition most often while reading stories, hardest first.`
-                  : 'No words looked up yet — tap a word for its definition while reading a story and it shows up here.'}
-              </p>
-            )}
-          </div>
+          {!cardIds && (
+            <div className="field">
+              <label htmlFor="listen-scope">Words in scope</label>
+              <select
+                id="listen-scope"
+                value={options.scope}
+                onChange={(e) => {
+                  stop()
+                  saveOptions({ scope: e.target.value as Scope })
+                }}
+              >
+                <option value="all">All words</option>
+                <option value="learning">Learning only (skip known)</option>
+                <option value="favorites">Favorites only</option>
+                <option value="lookups">Hardest {TOP_LOOKUPS} (most looked up)</option>
+              </select>
+              {options.scope === 'lookups' && (
+                <p className="note">
+                  {anyLookups
+                    ? `The ${scoped.length} ${scoped.length === 1 ? 'word' : 'words'} you tapped for a definition most often while reading stories, hardest first.`
+                    : 'No words looked up yet — tap a word for its definition while reading a story and it shows up here.'}
+                </p>
+              )}
+              {options.scope === 'favorites' && !anyFavorites && (
+                <p className="note">
+                  No favorited words in this deck yet — star any word in your deck, flashcards, or
+                  stories and it shows up here.
+                </p>
+              )}
+            </div>
+          )}
 
           <div className="field">
             <label htmlFor="listen-voice-target">{deck.language} voice</label>

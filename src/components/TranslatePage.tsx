@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useDeck } from '../useDeck'
-import { db, type Card, type Reveal, type TranslationSession } from '../db'
+import { db, setCardFavorite, type Card, type Reveal, type TranslationSession } from '../db'
 import { ApiError, alignDialogue, gradeTranslation, writeDialogue } from '../ai'
 import { defKey } from '../text'
 import { rootCandidates } from '../lemma'
 import { speakIn, speechSupported, stopSpeaking } from '../speech'
+import { FavoriteButton } from './FavoriteButton'
 import { Icon } from './Icon'
 
 interface Props {
@@ -632,13 +633,24 @@ export function TranslatePage({ deckId, initialSessionId, onExit }: Props) {
               exactly as you left it.
             </p>
             <div className="chip-list">
-              {tally.map((h) => (
-                <span className={`chip${h.level === 2 ? ' tr-opened' : ''}`} key={h.target}>
-                  {h.target}
-                  {h.root !== h.target && <em> · {h.root}</em>}
-                  {h.n > 1 && <em> ×{h.n}</em>}
-                </span>
-              ))}
+              {tally.map((h) => {
+                const card = findCard(h.root) ?? findCard(h.target)
+                return (
+                  <span className={`chip${h.level === 2 ? ' tr-opened' : ''}`} key={h.target}>
+                    {h.target}
+                    {h.root !== h.target && <em> · {h.root}</em>}
+                    {h.n > 1 && <em> ×{h.n}</em>}
+                    {card && (
+                      <FavoriteButton
+                        active={!!card.favorite}
+                        word={card.word}
+                        variant="chip"
+                        onToggle={() => void setCardFavorite([card.id], !card.favorite)}
+                      />
+                    )}
+                  </span>
+                )
+              })}
             </div>
           </div>
         )}

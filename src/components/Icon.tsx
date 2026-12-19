@@ -19,6 +19,8 @@ export type IconName =
   | 'chevronDown'
   | 'sparkle'
   | 'sliders'
+  | 'star'
+  | 'starFilled'
 
 /** Paths are drawn on a 24×24 grid, stroked (not filled) unless noted. */
 const PATHS: Record<IconName, React.ReactNode> = {
@@ -95,6 +97,12 @@ const PATHS: Record<IconName, React.ReactNode> = {
       <circle cx="9.25" cy="16.5" r="2" />
     </>
   ),
+  star: (
+    <path d="M12 3.4l2.58 5.23 5.77.84-4.18 4.07.99 5.75L12 16.58l-5.16 2.71.99-5.75-4.18-4.07 5.77-.84L12 3.4Z" />
+  ),
+  starFilled: (
+    <path d="M12 3.4l2.58 5.23 5.77.84-4.18 4.07.99 5.75L12 16.58l-5.16 2.71.99-5.75-4.18-4.07 5.77-.84L12 3.4Z" />
+  ),
 }
 
 /** Icons that read better solid than outlined. */
@@ -106,6 +114,7 @@ const FILLED = new Set<IconName>([
   'bookmark',
   'volume',
   'sparkle',
+  'starFilled',
 ])
 
 export function Icon({ name, className }: { name: IconName; className?: string }) {

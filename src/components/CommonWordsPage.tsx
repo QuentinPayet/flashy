@@ -1,6 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useDeck } from '../useDeck'
-import { db, newCardDefaults, setCardStatus, statusPatch, type WordStatus } from '../db'
+import {
+  db,
+  favoritePatch,
+  newCardDefaults,
+  setCardFavorite,
+  setCardStatus,
+  statusPatch,
+  type WordStatus,
+} from '../db'
+import { FavoriteButton } from './FavoriteButton'
 import {
   COMMON_BANDS,
   bandProgress,
@@ -22,10 +31,11 @@ interface Props {
 /** How many missing words one "add the next ones" tap puts into study. */
 const ADD_BATCH = 10
 
-type Filter = 'all' | CommonStatus
+type Filter = 'all' | 'favorites' | CommonStatus
 
 const FILTERS: { key: Filter; label: string }[] = [
   { key: 'all', label: 'All' },
+  { key: 'favorites', label: '★ Favorites' },
   { key: 'missing', label: 'To learn' },
   { key: 'study', label: 'Studying' },
   { key: 'known', label: 'Known' },
@@ -87,8 +97,41 @@ export function CommonWordsPage({ deckId }: Props) {
     [entries, cards, langCode],
   )
   const statusOfEntry = (e: CommonEntry): CommonStatus => statuses.get(e.word) ?? 'missing'
+  const isEntryFavorite = (e: CommonEntry): boolean =>
+    entryCards(e, cards ?? []).some((c) => !!c.favorite)
 
   if (!deck || !cards) return null
+
+  async function toggleFavoriteEntry(e: CommonEntry) {
+    if (busy.has(e.word)) return
+    setBusy((s) => new Set([...s, e.word]))
+    try {
+      const own = entryCards(e, cards ?? [])
+      if (own.length > 0) {
+        const nextFav = !own.some((c) => !!c.favorite)
+        await setCardFavorite(
+          own.map((c) => c.id),
+          nextFav,
+        )
+      } else {
+        await db.cards.add({
+          deckId,
+          word: e.word,
+          meaning: e.meaning,
+          example: '',
+          ...newCardDefaults(),
+          ...statusPatch('inStudy'),
+          ...favoritePatch(true),
+        })
+      }
+    } finally {
+      setBusy((s) => {
+        const next = new Set(s)
+        next.delete(e.word)
+        return next
+      })
+    }
+  }
 
   // Steps that read apart at night: missing words dim, studying in the colour
   // it wears in stories, known in full-strength ink, ignored struck through.
@@ -162,10 +205,13 @@ export function CommonWordsPage({ deckId }: Props) {
 
   const bands = COMMON_BANDS.map((size) => bandProgress(entries, statuses, size))
   const filterCounts = new Map<Filter, number>([['all', entries.length]])
+  let favCount = 0
   for (const e of entries) {
     const s = statusOfEntry(e)
     filterCounts.set(s, (filterCounts.get(s) ?? 0) + 1)
+    if (isEntryFavorite(e)) favCount++
   }
+  filterCounts.set('favorites', favCount)
 
   return (
     <div className="common-page" style={colors}>
@@ -209,7 +255,7 @@ export function CommonWordsPage({ deckId }: Props) {
       </div>
 
       <div className="cw-filter" role="group" aria-label="Show words">
-        {FILTERS.map((f) => (
+        {FILTERS.filter((f) => f.key !== 'favorites' || favCount > 0 || filter === 'favorites').map((f) => (
           <button
             key={f.key}
             type="button"
@@ -225,7 +271,12 @@ export function CommonWordsPage({ deckId }: Props) {
       {COMMON_BANDS.map((size, i) => {
         const from = i === 0 ? 0 : COMMON_BANDS[i - 1]
         const slice = entries.slice(from, size)
-        const shown = filter === 'all' ? slice : slice.filter((e) => statusOfEntry(e) === filter)
+        const shown =
+          filter === 'all'
+            ? slice
+            : filter === 'favorites'
+              ? slice.filter((e) => isEntryFavorite(e))
+              : slice.filter((e) => statusOfEntry(e) === filter)
         const missing = slice.filter((e) => statusOfEntry(e) === 'missing')
         return (
           <section
@@ -269,32 +320,41 @@ export function CommonWordsPage({ deckId }: Props) {
                         <span className="cw-word">{e.word}</span>
                         <span className="cw-meaning">{e.meaning}</span>
                       </button>
-                      {s === 'missing' ? (
-                        <span className="cw-quick">
-                          <button
-                            className="cw-add"
-                            disabled={busy.has(e.word)}
-                            onClick={() => setStatus([e], 'inStudy')}
-                            title={`Put “${e.word}” into study`}
-                            aria-label={`Put ${e.word} into study`}
-                          >
-                            +
-                          </button>
-                          <button
-                            className="cw-add"
-                            disabled={busy.has(e.word)}
-                            onClick={() => setStatus([e], 'known')}
-                            title={`Mark “${e.word}” as known`}
-                            aria-label={`Mark ${e.word} as known`}
-                          >
-                            ✓
-                          </button>
-                        </span>
-                      ) : (
-                        <span className="cw-status">
-                          {s === 'known' ? '✓ known' : s === 'study' ? 'studying' : 'ignored'}
-                        </span>
-                      )}
+                      <span className="cw-right">
+                        <FavoriteButton
+                          active={isEntryFavorite(e)}
+                          word={e.word}
+                          variant="chip"
+                          disabled={busy.has(e.word)}
+                          onToggle={() => void toggleFavoriteEntry(e)}
+                        />
+                        {s === 'missing' ? (
+                          <span className="cw-quick">
+                            <button
+                              className="cw-add"
+                              disabled={busy.has(e.word)}
+                              onClick={() => setStatus([e], 'inStudy')}
+                              title={`Put “${e.word}” into study`}
+                              aria-label={`Put ${e.word} into study`}
+                            >
+                              +
+                            </button>
+                            <button
+                              className="cw-add"
+                              disabled={busy.has(e.word)}
+                              onClick={() => setStatus([e], 'known')}
+                              title={`Mark “${e.word}” as known`}
+                              aria-label={`Mark ${e.word} as known`}
+                            >
+                              ✓
+                            </button>
+                          </span>
+                        ) : (
+                          <span className="cw-status">
+                            {s === 'known' ? '✓ known' : s === 'study' ? 'studying' : 'ignored'}
+                          </span>
+                        )}
+                      </span>
                       {isOpen && (
                         <div className="cw-choices seg-control">
                           {CHOICES.map((c) => (

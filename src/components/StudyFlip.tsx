@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db, inRotation, type Card } from '../db'
+import { db, favoritePatch, inRotation, setCardFavorite, type Card, type Deck } from '../db'
 import { Flashcard } from './Flashcard'
 import { useSettings } from '../useSettings'
 
@@ -13,31 +13,67 @@ function shuffle<T>(arr: T[]): T[] {
   return a
 }
 
-export function StudyFlip({ deckId, onExit }: { deckId: number; onExit: () => void }) {
+export function StudyFlip({
+  deckId,
+  cardIds,
+  exitLabel,
+  onExit,
+}: {
+  deckId?: number
+  /** Flip through an explicit list of cards (e.g. a Favorites collection). */
+  cardIds?: number[]
+  exitLabel?: string
+  onExit: () => void
+}) {
   const settings = useSettings()
-  const deck = useLiveQuery(() => db.decks.get(deckId), [deckId])
+  const deck = useLiveQuery(() => (deckId === undefined ? undefined : db.decks.get(deckId)), [deckId])
+  const allDecks = useLiveQuery(
+    () => (deckId === undefined ? db.decks.toArray() : Promise.resolve([] as Deck[])),
+    [deckId],
+  )
+  const decksById = useMemo(
+    () => new Map((allDecks ?? []).map((d) => [d.id, d])),
+    [allDecks],
+  )
   const [cards, setCards] = useState<Card[] | null>(null)
   const [index, setIndex] = useState(0)
   const [flipped, setFlipped] = useState(false)
 
   useEffect(() => {
     let cancelled = false
-    db.cards
-      .where('deckId')
-      .equals(deckId)
-      .toArray()
-      .then((all) => {
+    ;(async () => {
+      if (cardIds) {
+        const found = await db.cards.bulkGet(cardIds)
+        const list = found.filter((c): c is Card => !!c && !c.ignored)
+        if (!cancelled) setCards(shuffle(list))
+      } else if (deckId !== undefined) {
+        const all = await db.cards.where('deckId').equals(deckId).toArray()
         if (!cancelled) setCards(shuffle(all.filter(inRotation)))
-      })
+      } else if (!cancelled) {
+        setCards([])
+      }
+    })()
     return () => {
       cancelled = true
     }
-  }, [deckId])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deckId, cardIds?.join(',')])
 
   function go(delta: number) {
     if (!cards) return
     setFlipped(false)
     setIndex((i) => Math.min(Math.max(i + delta, 0), cards.length))
+  }
+
+  async function toggleFavorite() {
+    const cur = cards?.[index]
+    if (!cur) return
+    const nextFav = !cur.favorite
+    const patch = favoritePatch(nextFav)
+    await setCardFavorite([cur.id], nextFav)
+    setCards((prev) =>
+      prev ? prev.map((c) => (c.id === cur.id ? { ...c, ...patch } : c)) : prev,
+    )
   }
 
   useEffect(() => {
@@ -47,6 +83,7 @@ export function StudyFlip({ deckId, onExit }: { deckId: number; onExit: () => vo
         setFlipped((f) => !f)
       } else if (e.key === 'ArrowRight') go(1)
       else if (e.key === 'ArrowLeft') go(-1)
+      else if (e.key === 'f') void toggleFavorite()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -55,15 +92,16 @@ export function StudyFlip({ deckId, onExit }: { deckId: number; onExit: () => vo
   if (!cards) return null
 
   const current = cards[index]
+  const doneLabel = exitLabel ?? 'Back to deck'
 
   if (!current) {
     return (
       <div className="study-done">
         <div className="big">✦</div>
-        <h2>{cards.length === 0 ? 'Empty deck' : 'End of deck'}</h2>
+        <h2>{cards.length === 0 ? 'Empty set' : 'End of set'}</h2>
         <p>
           {cards.length === 0
-            ? 'Add some cards first.'
+            ? 'No cards available to flip through.'
             : `You flipped through all ${cards.length} cards.`}
         </p>
         <div style={{ display: 'flex', gap: 8, justifyContent: 'center' }}>
@@ -80,12 +118,14 @@ export function StudyFlip({ deckId, onExit }: { deckId: number; onExit: () => vo
             </button>
           )}
           <button className="btn primary" onClick={onExit}>
-            Back to deck
+            {doneLabel}
           </button>
         </div>
       </div>
     )
   }
+
+  const currentLanguage = deck?.language ?? decksById.get(current.deckId)?.language
 
   return (
     <div className="study-wrap">
@@ -107,7 +147,8 @@ export function StudyFlip({ deckId, onExit }: { deckId: number; onExit: () => vo
         dealKey={current.id}
         front={settings.reviewFront}
         mask={settings.maskExample}
-        language={deck?.language}
+        language={currentLanguage}
+        onToggleFavorite={() => void toggleFavorite()}
       />
 
       <div className="grade-row">

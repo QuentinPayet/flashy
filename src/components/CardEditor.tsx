@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { db, newCardDefaults, type Card } from '../db'
+import { db, favoritePatch, newCardDefaults, type Card } from '../db'
+import { FavoriteButton } from './FavoriteButton'
 
 interface Props {
   deckId: number
@@ -15,6 +16,7 @@ export function CardEditor({ deckId, card, onClose }: Props) {
   const [notes, setNotes] = useState(card?.notes ?? '')
   const [emoji, setEmoji] = useState(card?.emoji ?? '')
   const [roman, setRoman] = useState(card?.roman ?? '')
+  const [favorite, setFavorite] = useState(!!card?.favorite)
   const [savedFlash, setSavedFlash] = useState(false)
 
   const valid = word.trim() && meaning.trim()
@@ -29,11 +31,17 @@ export function CardEditor({ deckId, card, onClose }: Props) {
       notes: notes.trim() || undefined,
       emoji: emoji.trim() || undefined,
       roman: roman.trim() || undefined,
+      ...(favorite !== !!card?.favorite ? favoritePatch(favorite) : {}),
     }
     if (card) {
       await db.cards.update(card.id, fields)
     } else {
-      await db.cards.add({ deckId, ...fields, ...newCardDefaults() })
+      await db.cards.add({
+        deckId,
+        ...fields,
+        ...newCardDefaults(),
+        ...(favorite ? favoritePatch(true) : {}),
+      })
     }
     if (addAnother) {
       setWord('')
@@ -43,6 +51,7 @@ export function CardEditor({ deckId, card, onClose }: Props) {
       setNotes('')
       setEmoji('')
       setRoman('')
+      setFavorite(false)
       setSavedFlash(true)
       setTimeout(() => setSavedFlash(false), 1200)
     } else {
@@ -53,7 +62,15 @@ export function CardEditor({ deckId, card, onClose }: Props) {
   return (
     <div className="overlay" onClick={onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <h2>{card ? 'Edit card' : 'New card'}</h2>
+        <div className="modal-head-row">
+          <h2>{card ? 'Edit card' : 'New card'}</h2>
+          <FavoriteButton
+            active={favorite}
+            word={word.trim() || undefined}
+            variant="labeled"
+            onToggle={() => setFavorite((f) => !f)}
+          />
+        </div>
         <div className="field">
           <label htmlFor="card-word">Word</label>
           <input

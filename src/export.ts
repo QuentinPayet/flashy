@@ -26,6 +26,7 @@ export type ExportColumn =
   | 'lapses'
   | 'interval'
   | 'ease'
+  | 'favorite'
 
 export const EXPORT_COLUMNS: { key: ExportColumn; label: string; hint?: string }[] = [
   { key: 'word', label: 'Word' },
@@ -46,6 +47,7 @@ export const EXPORT_COLUMNS: { key: ExportColumn; label: string; hint?: string }
   { key: 'lapses', label: 'Lapses' },
   { key: 'interval', label: 'Interval (days)' },
   { key: 'ease', label: 'Ease' },
+  { key: 'favorite', label: 'Favorite', hint: 'yes / no' },
 ]
 
 export const DEFAULT_COLUMNS: ExportColumn[] = [
@@ -111,6 +113,8 @@ export function cellValue(card: Card, col: ExportColumn): string | number | null
       return card.interval
     case 'ease':
       return card.ease
+    case 'favorite':
+      return card.favorite ? 'yes' : 'no'
   }
 }
 

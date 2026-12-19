@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useDeck } from '../useDeck'
-import { db, inRotation, setCardStatus, type Card } from '../db'
+import { db, inRotation, setCardFavorite, setCardStatus, type Card } from '../db'
 import { CardEditor } from './CardEditor'
 import { ContinueReading } from './ContinueReading'
+import { FavoriteButton } from './FavoriteButton'
 import { Icon } from './Icon'
 import { ImportCsv } from './ImportCsv'
 import { ExportCards } from './ExportCards'
@@ -30,11 +31,12 @@ interface Props {
   onDeleted: () => void
 }
 
-type StateFilter = 'all' | 'new' | 'learning' | 'review' | 'known' | 'ignored'
+type StateFilter = 'all' | 'favorites' | 'new' | 'learning' | 'review' | 'known' | 'ignored'
 type SortBy = 'default' | 'lookups'
 
 const FILTER_DEFS: { key: StateFilter; label: string }[] = [
   { key: 'all', label: 'All' },
+  { key: 'favorites', label: '★ Favorites' },
   { key: 'new', label: 'New' },
   { key: 'learning', label: 'Learning' },
   { key: 'review', label: 'Review' },
@@ -92,6 +94,7 @@ export function DeckView({
 
   const counts: Record<StateFilter, number> = {
     all: cards.length,
+    favorites: cards.filter((c) => !!c.favorite).length,
     new: cards.filter((c) => inRotation(c) && c.state === 'new').length,
     learning: cards.filter((c) => inRotation(c) && c.state === 'learning').length,
     review: cards.filter((c) => inRotation(c) && c.state === 'review').length,
@@ -102,11 +105,13 @@ export function DeckView({
   const byState =
     stateFilter === 'all'
       ? cards
-      : stateFilter === 'known'
-        ? cards.filter((c) => c.known && !c.ignored)
-        : stateFilter === 'ignored'
-          ? cards.filter((c) => c.ignored)
-          : cards.filter((c) => inRotation(c) && c.state === stateFilter)
+      : stateFilter === 'favorites'
+        ? cards.filter((c) => !!c.favorite)
+        : stateFilter === 'known'
+          ? cards.filter((c) => c.known && !c.ignored)
+          : stateFilter === 'ignored'
+            ? cards.filter((c) => c.ignored)
+            : cards.filter((c) => inRotation(c) && c.state === stateFilter)
 
   const q = search.trim().toLowerCase()
   const matched = q
@@ -187,6 +192,7 @@ export function DeckView({
   const selectedCards = cards.filter((c) => selected.has(c.id))
   const everySelectedKnown = selected.size > 0 && selectedCards.every((c) => c.known)
   const everySelectedIgnored = selected.size > 0 && selectedCards.every((c) => c.ignored)
+  const everySelectedFavorite = selected.size > 0 && selectedCards.every((c) => !!c.favorite)
 
   function toggleSelectAll() {
     setSelected(allVisibleSelected ? new Set() : new Set(filtered.map((c) => c.id)))
@@ -451,6 +457,12 @@ export function DeckView({
           <div className="bulk-actions">
             <button
               className="btn small"
+              onClick={() => void setCardFavorite(selectedIds(), !everySelectedFavorite)}
+            >
+              {everySelectedFavorite ? 'Unfavorite' : '★ Favorite'}
+            </button>
+            <button
+              className="btn small"
               onClick={() => setCardStatus(selectedIds(), everySelectedKnown ? 'inStudy' : 'known')}
             >
               {everySelectedKnown ? 'Unmark known' : 'Mark as known'}
@@ -502,6 +514,11 @@ export function DeckView({
                   onChange={() => toggleSelect(card.id)}
                 />
               </label>
+              <FavoriteButton
+                active={!!card.favorite}
+                word={card.word}
+                onToggle={() => void setCardFavorite([card.id], !card.favorite)}
+              />
               <div className="card-body">
                 <div className="word">
                   {card.emoji && <span className="row-emoji">{card.emoji}</span>}

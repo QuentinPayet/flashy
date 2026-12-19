@@ -42,6 +42,13 @@ export interface Card {
   /** How many times this word was tapped for its definition while reading a
    *  story — a "struggle" signal for sorting the deck. Plain, non-indexed. */
   lookups?: number
+  /** Tagged by the learner as a favorite word to revisit and study later.
+   *  Orthogonal to `known`/`ignored` so you can star any word without altering
+   *  its SRS status. Plain, non-indexed. */
+  favorite?: boolean
+  /** Timestamp (ms) when the card was last tagged as a favorite, used to sort
+   *  the Favorites list newest-first. Plain, non-indexed. */
+  favoritedAt?: number
   // SRS state
   state: CardState
   due: number // timestamp ms
@@ -932,6 +939,26 @@ export async function setCardStatus(ids: number[], status: WordStatus): Promise<
     .modify((c) => {
       Object.assign(c, patch)
       if (c.auto === 'known') c.auto = 'off'
+    })
+}
+
+/** Fields that set or clear a card's favorite flag. */
+export function favoritePatch(favorite: boolean): Partial<Card> {
+  return favorite
+    ? { favorite: true, favoritedAt: Date.now() }
+    : { favorite: false, favoritedAt: undefined }
+}
+
+/** Tag or untag cards as favorites without touching their study status or schedule. */
+export async function setCardFavorite(ids: number[], favorite: boolean): Promise<void> {
+  const patch = favoritePatch(favorite)
+  await db.cards
+    .where('id')
+    .anyOf(ids)
+    .modify((c) => {
+      c.favorite = patch.favorite
+      if (favorite) c.favoritedAt = patch.favoritedAt
+      else delete c.favoritedAt
     })
 }
 

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
-import { db } from '../db'
+import { db, setCardFavorite } from '../db'
 import { langCodeFor } from '../speech'
+import { FavoriteButton } from './FavoriteButton'
 import { useSettings } from '../useSettings'
 import { formatAgo, formatDuration } from '../time'
 import { getZhBaseWords, loadZhBaseWords } from '../zhLexicon'
@@ -641,19 +642,26 @@ export function Dashboard({ onOpenDeck, onStudy, onDrill, onOpenStory }: Props) 
           </div>
           <div className="leech-list">
             {stats.leeches.map(({ card, reasons }) => (
-              <button
-                key={card.id}
-                className="leech-row"
-                onClick={() => onOpenDeck?.(card.deckId)}
-                title="Open this word's deck"
-              >
-                <span className="leech-word">
-                  {card.emoji && <span className="leech-emoji">{card.emoji}</span>}
-                  {card.word}
-                </span>
-                <span className="leech-meaning">{card.meaning}</span>
-                <span className="leech-reasons">{reasons.join(' · ')}</span>
-              </button>
+              <div key={card.id} className="leech-row-wrap">
+                <button
+                  type="button"
+                  className="leech-row"
+                  onClick={() => onOpenDeck?.(card.deckId)}
+                  title="Open this word's deck"
+                >
+                  <span className="leech-word">
+                    {card.emoji && <span className="leech-emoji">{card.emoji}</span>}
+                    {card.word}
+                  </span>
+                  <span className="leech-meaning">{card.meaning}</span>
+                  <span className="leech-reasons">{reasons.join(' · ')}</span>
+                </button>
+                <FavoriteButton
+                  active={!!card.favorite}
+                  word={card.word}
+                  onToggle={() => void setCardFavorite([card.id], !card.favorite)}
+                />
+              </div>
             ))}
           </div>
           {onDrill && (
