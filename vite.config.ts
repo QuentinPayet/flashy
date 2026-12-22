@@ -42,6 +42,24 @@ export default defineConfig({
             purpose: 'any maskable',
           },
         ],
+        // Shown when the app's icon is held down. Android shows three at most;
+        // the links are resolved in src/shortcuts.ts.
+        shortcuts: [
+          { name: 'Scan Chinese', url: '/#/scan/zh', icon: 'scan' },
+          { name: 'Read Chinese', url: '/#/read/zh', icon: 'read-zh' },
+          { name: 'Read Indonesian', url: '/#/read/id', icon: 'read-id' },
+        ].map(({ icon, ...shortcut }) => ({
+          ...shortcut,
+          short_name: shortcut.name,
+          icons: [
+            {
+              src: `/shortcuts/${icon}.png`,
+              sizes: '192x192',
+              type: 'image/png',
+              purpose: 'any maskable',
+            },
+          ],
+        })),
       },
     }),
   ],

@@ -32,6 +32,8 @@ device** — there is no account and no database on a server.
   colours as in stories and go into the deck in one tap. It all runs on the
   phone: pictures are never saved or sent, and after a one-time download of
   about 40 MB it works offline.
+- **Shortcuts**: hold down the app's icon on Android to scan Chinese, or to go
+  straight back into your latest Chinese or Indonesian novel.
 - **Favorites, Listen and Translate**: star words to review in dedicated
   Favorites sessions, hear your words read aloud, or translate short English
   dialogues into your language with hints and grading.

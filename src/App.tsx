@@ -6,6 +6,7 @@ import { db, recordDailySnapshot, type StoryKind } from './db'
 import { useSettings } from './useSettings'
 import { dailySheetSave } from './sheets'
 import { watchAutoKnown } from './autoKnown'
+import { deckToScanInto, storyToRead } from './shortcuts'
 import { DeckList } from './components/DeckList'
 import { DeckView } from './components/DeckView'
 import { StudySrs } from './components/StudySrs'
@@ -33,6 +34,8 @@ export type Route =
   | { name: 'translate'; deckId: number; sessionId?: number }
   | { name: 'common'; deckId: number }
   | { name: 'scan'; deckId: number }
+  /** Opened from the app icon's hold-down menu; becomes one of the others. */
+  | { name: 'shortcut'; to: 'scan' | 'read'; lang: string }
   | { name: 'drill' }
   | { name: 'fav-flip' }
   | { name: 'fav-listen'; deckId: number }
@@ -108,6 +111,8 @@ function routeToHash(r: Route): string {
       return `#/deck/${r.deckId}/common`
     case 'scan':
       return `#/deck/${r.deckId}/scan`
+    case 'shortcut':
+      return `#/${r.to}/${r.lang}`
   }
 }
 
@@ -123,6 +128,8 @@ function hashToRoute(hash: string): Route | null {
   if (path === 'options') return { name: 'options' }
   if (path === 'drill') return { name: 'drill' }
   if (path === 'favorites-flip') return { name: 'fav-flip' }
+  const sc = path.match(/^(scan|read)\/([a-z]+)$/)
+  if (sc) return { name: 'shortcut', to: sc[1] as 'scan' | 'read', lang: sc[2] }
   const fl = path.match(/^favorites-listen\/(\d+)$/)
   if (fl) return { name: 'fav-listen', deckId: Number(fl[1]) }
   const m = path.match(/^deck\/(\d+)(?:\/(review|flip|story|listen|translate|common|scan)(?:\/(\d+))?)?$/)
@@ -181,6 +188,18 @@ function initialRoute(): Route {
   const fromHash = hashToRoute(window.location.hash)
   if (fromHash && fromHash.name !== 'decks') return fromHash
   return loadRoute()
+}
+
+async function resolveShortcut(to: 'scan' | 'read', lang: string): Promise<Route> {
+  const [decks, stories] = await Promise.all([db.decks.toArray(), db.stories.toArray()])
+  if (to === 'read') {
+    const story = storyToRead(decks, stories, lang)
+    if (story) return { name: 'story', deckId: story.deckId, storyId: story.id }
+  } else {
+    const deckId = deckToScanInto(decks, stories, await db.cards.toArray(), lang)
+    if (deckId !== undefined) return { name: 'scan', deckId }
+  }
+  return { name: 'decks' }
 }
 
 export default function App() {
@@ -273,6 +292,23 @@ export default function App() {
     }
   }, [route])
 
+  useEffect(() => {
+    if (route.name !== 'shortcut') return
+    let stale = false
+    void resolveShortcut(route.to, route.lang)
+      .catch((): Route => ({ name: 'decks' }))
+      .then((next) => {
+        if (stale) return
+        // Replaced, not pushed: going back must not land on the shortcut and
+        // be sent straight here again.
+        history.replaceState(null, '', routeToHash(next))
+        setRoute(next)
+      })
+    return () => {
+      stale = true
+    }
+  }, [route])
+
   // React to back/forward and manual hash edits.
   useEffect(() => {
     const onHash = () => {
@@ -290,6 +326,8 @@ export default function App() {
 
   if (authed === null) return null
   if (!authed) return <Login onSuccess={() => setAuthed(true)} />
+
+  if (route.name === 'shortcut') return null
 
   // Fills the whole screen, so it stands outside the shell and its header.
   if (route.name === 'scan') {
