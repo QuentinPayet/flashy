@@ -1,5 +1,5 @@
 /** Saying things in simple mode: always one voice at a time, and always the
- *  latest thing asked for. */
+ *  latest thing asked for. Only English is ever said; French is for reading. */
 
 import { loadVoices, preferredVoice, speak, speechSupported, stopSpeaking, voicesFor } from '../speech'
 
@@ -12,7 +12,6 @@ export function hush() {
 
 export interface Say {
   text: string
-  lang: 'en' | 'fr'
   rate?: number
   /** Told how far into the text the voice is, where the browser reports it. */
   onChar?: (i: number) => void
@@ -31,8 +30,8 @@ export async function say(...parts: Say[]): Promise<boolean> {
     if (run !== my) return false
     p.before?.()
     await speak(p.text, {
-      voice: preferredVoice(voices, p.lang),
-      lang: p.lang === 'en' ? 'en-GB' : 'fr-FR',
+      voice: preferredVoice(voices, 'en'),
+      lang: 'en-GB',
       rate: p.rate ?? 1,
       onChar: (i) => run === my && p.onChar?.(i),
     })
@@ -44,14 +43,12 @@ export async function say(...parts: Say[]): Promise<boolean> {
 export function spellAloud(word: string, rate: number, onLetter?: (i: number) => void): Promise<boolean> {
   const letters: Say[] = [...word].flatMap((ch, i) =>
     /[a-z]/i.test(ch)
-      ? [{ text: ch.toUpperCase(), lang: 'en' as const, rate, before: () => onLetter?.(i) }]
+      ? [{ text: ch.toUpperCase(), rate, before: () => onLetter?.(i) }]
       : [],
   )
-  return say(...letters, { text: word, lang: 'en', rate, before: () => onLetter?.(-1) })
+  return say(...letters, { text: word, rate, before: () => onLetter?.(-1) })
 }
 
-export async function missingVoices(): Promise<('en' | 'fr')[]> {
-  if (!speechSupported) return ['en', 'fr']
-  const voices = await loadVoices()
-  return (['en', 'fr'] as const).filter((l) => voicesFor(voices, l).length === 0)
+export async function hasEnglishVoice(): Promise<boolean> {
+  return speechSupported && voicesFor(await loadVoices(), 'en').length > 0
 }
