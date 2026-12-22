@@ -79,6 +79,7 @@ import {
   clearMediaSession,
   holdAudioFocus,
   keepSpeechAlive,
+  langCodeFor,
   loadVoices,
   preferredVoice,
   speakIn,
@@ -107,6 +108,7 @@ import { buildLexicon, defKey, nameTokens, splitSentences, tokenizeWords, countW
 import { getZhBaseWords, loadZhBaseWords } from '../zhLexicon'
 import { getZhPinyin, loadZhPinyin, type ZhPinyinFn } from '../zhPinyin'
 import { getZhFreq, loadZhFreq, zhRankInfo } from '../zhFreq'
+import { meaningLanguageOf, withArticle } from '../meaningLanguage'
 import { extractHanChars, findRelatedWords, getCachedZhChar, saveCachedZhChars } from '../zhChars'
 import {
   applyGlossaryTones,
@@ -426,6 +428,8 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
     saveSettings({ storyRate: next })
   }
   const { deck, cards, langCode } = useDeck(deckId)
+  /** What this deck's meanings and translations are written in. */
+  const native = meaningLanguageOf(deck)
   const savedStories = useLiveQuery(
     () => db.stories.where('deckId').equals(deckId).reverse().sortBy('createdAt'),
     [deckId],
@@ -645,30 +649,31 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
   useEffect(() => setFamilyRoot(null), [selected?.word])
 
   const loadCharInfo = useCallback(async (word: string, chars: string[], sentence?: string) => {
-    const missing = chars.filter((ch) => !getCachedZhChar(ch))
+    if (!deck) return
+    const missing = chars.filter((ch) => !getCachedZhChar(ch, native))
     if (missing.length === 0) return
     setCharBusy(true)
     setCharError('')
     try {
-      const map = await defineZhCharacters({ word, chars: missing, sentence })
-      saveCachedZhChars(map)
+      const map = await defineZhCharacters({ deck, word, chars: missing, sentence })
+      saveCachedZhChars(map, native)
       setCharInfoVer((v) => v + 1)
     } catch (e) {
       setCharError(e instanceof Error ? e.message : 'Could not load character breakdown.')
     } finally {
       setCharBusy(false)
     }
-  }, [])
+  }, [deck, native])
 
   useEffect(() => {
     if (langCode !== 'zh' || !selected || selected.loading || selected.failed || sheetPage <= 0) {
       return
     }
     const chars = extractHanChars(selected.word)
-    if (chars.some((ch) => !getCachedZhChar(ch))) {
+    if (chars.some((ch) => !getCachedZhChar(ch, native))) {
       void loadCharInfo(selected.word, chars, selected.sentence)
     }
-  }, [langCode, selected, sheetPage, loadCharInfo])
+  }, [langCode, selected, sheetPage, loadCharInfo, native])
 
   useEffect(() => {
     if (!selected || familyRoot || langCode !== 'zh') return
@@ -1291,6 +1296,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
           chapterNumber,
           lengthWords: length,
           register: reg,
+          native,
           previousChapter: { title: continuing.title, story: continuing.story },
           ledger: continuing.ledger,
           nudge: direction.trim() || undefined,
@@ -1308,7 +1314,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
             optionalWords,
             optionalWordsLabel: 'Optional study words handed to prose writer (max 8)',
             prompt,
-            note: 'Stage 2 (Pro Director) produces an English scene plan from this prompt. Stage 3 (Flash Writer) then renders the chapter in Indonesian, followed by simplification, continuity ledger update, translation, and glossary.',
+            note: `Stage 2 (Pro Director) produces ${withArticle(native)} scene plan from this prompt. Stage 3 (Flash Writer) then renders the chapter in ${deck!.language}, followed by simplification, continuity ledger update, translation, and glossary.`,
           },
         })
         return
@@ -1330,6 +1336,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
         chapterNumber: 1,
         lengthWords: length,
         register: reg,
+        native,
       })
       setPreview({
         data: {
@@ -1344,7 +1351,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
           optionalWords,
           optionalWordsLabel: 'Optional study words handed to prose writer (max 8)',
           prompt,
-          note: 'Stage 2 (Pro Director) produces an English scene plan from this prompt. Stage 3 (Flash Writer) renders Chapter 1 from that scene plan.',
+          note: `Stage 2 (Pro Director) produces ${withArticle(native)} scene plan from this prompt. Stage 3 (Flash Writer) renders Chapter 1 from that scene plan.`,
         },
       })
       return
@@ -1403,7 +1410,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
             ['Chapter length', `about ${length.toLocaleString()} words`],
           ],
           prompt,
-          note: 'Stage 1 (Pro Architect) designs the full cast, character voices, setups, and chapter roadmap in English, showing you a spoiler-free pitch before Chapter 1 is written.',
+          note: `Stage 1 (Pro Architect) designs the full cast, character voices, setups, and chapter roadmap in ${native}, showing you a spoiler-free pitch before Chapter 1 is written.`,
         },
       })
       return
@@ -2952,7 +2959,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
   const activeChar =
     sheetPage > 0 && sheetPage <= selectedHanChars.length ? selectedHanChars[sheetPage - 1] : null
   const activeCharInfo =
-    activeChar && charInfoVer >= 0 ? getCachedZhChar(activeChar) : undefined
+    activeChar && charInfoVer >= 0 ? getCachedZhChar(activeChar, native) : undefined
   const activeCharCard = activeChar ? cardByKey.get(activeChar) : undefined
   const activeCharGlossary = activeChar ? story?.glossary?.find((g) => defKey(g.word) === activeChar) : undefined
   const activeCharRank = activeChar && zhFreq ? zhRankInfo(zhFreq, activeChar) : null
@@ -3370,7 +3377,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                         rows={8}
                         value={pasteText}
                         onChange={(e) => setPasteText(e.target.value)}
-                        placeholder={`Paste any ${deck.language} text here — WeChat messages, Xiaohongshu posts, articles, menus…`}
+                        placeholder={`Paste any ${deck.language} text here — ${langCode === 'zh' ? 'WeChat messages, Xiaohongshu posts' : 'messages, emails'}, articles, menus…`}
                       />
                     </div>
                   </>
@@ -3391,12 +3398,16 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                       onKeyDown={(e) => e.key === 'Enter' && !loading && canRun && run()}
                       placeholder={
                         kind === 'learn'
-                          ? 'e.g. the history of Indonesia, how inflation works'
+                          ? langCode === 'en'
+                            ? 'e.g. the history of London, how inflation works'
+                            : 'e.g. the history of Indonesia, how inflation works'
                           : kind === 'dialogue'
                             ? langCode === 'zh'
                               ? 'e.g. going to the hospital for a checkup, negotiating a gym membership'
                               : 'e.g. negotiating a gym membership, going to a clinic'
-                            : 'e.g. two siblings inherit their late father’s failing warung in Yogyakarta'
+                            : langCode === 'en'
+                              ? 'e.g. two sisters inherit their father’s failing café in Bristol'
+                              : 'e.g. two siblings inherit their late father’s failing warung in Yogyakarta'
                       }
                     />
                   </div>
@@ -3561,7 +3572,9 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                             ? formKind === 'story' && formFormat === 'script'
                               ? 'Everyday spoken Indonesian & small talk — nggak, udah, aja, kok, sih, pesen, mampir, nitip — zero textbook stiffness.'
                               : 'How people really talk — nggak, udah, kok, sih, Kak — each character with their own voice.'
-                            : 'How people really talk to each other, with distinct character voices.'
+                            : langCode === 'en'
+                              ? 'How people really talk — I’m, don’t, gonna, find out, no worries — each character with their own voice.'
+                              : 'How people really talk to each other, with distinct character voices.'
                           : 'Plain everyday language, as a textbook teaches it.'}
                     </p>
                   </div>
@@ -4023,7 +4036,7 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
             )}
           </div>
           {annotatingId === story.id && (
-            <p className="story-annotating">Still looking up the words and the English…</p>
+            <p className="story-annotating">Still looking up the words and the {native}…</p>
           )}
 
           <div className={`story-read-bar${moreOpen ? ' more-open' : ''}`}>
@@ -4471,12 +4484,12 @@ export function StoryPage({ deckId, initialStoryId, initialDraft, onDraftConsume
                     className={`para-en-btn${openParas.has(paraIdx) ? ' on' : ''}`}
                     title={
                       openParas.has(paraIdx)
-                        ? 'Hide English translation for this paragraph'
-                        : 'Peek at English translation for this paragraph'
+                        ? `Hide ${native} translation for this paragraph`
+                        : `Peek at ${native} translation for this paragraph`
                     }
                     onClick={() => toggleParaEn(paraIdx)}
                   >
-                    EN
+                    {(langCodeFor(native) ?? native.slice(0, 2)).toUpperCase()}
                   </button>
                 )}
                 {hasAlignedParas && openParas.has(paraIdx) && transParas[paraIdx] && (

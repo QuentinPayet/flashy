@@ -6,18 +6,36 @@ Flashy is a flashcard app with an AI story writer built in. You collect words
 in a deck, and Flashy writes stories, dialogues or topic explainers using the
 words you are learning, at the level you choose. Tap any word while reading to
 see its meaning, add it to your deck, favorite it, or mark it as known. It has
-extra support built in for Indonesian (root/affix families and frequency lists)
+extra support built in for English (contractions, irregular forms and phrasal
+verbs), Indonesian (root/affix families and frequency lists)
 and Chinese (pinyin, tone marks, character breakdowns and frequency rankings),
 and works with any language Gemini can write.
 
 It installs on a phone as an app (a PWA) and keeps all your data **on your
 device** — there is no account and no database on a server.
 
+
+## Simple mode
+
+What a new install opens on: a French, audio-first way in for somebody who is
+learning English and finds reading hard (`src/simple/`). Short stories, one
+sentence at a time, each read aloud slowly with the word being said highlighted
+(on devices whose voice reports it). Tap a word to hear it with its French, hear
+it spelled, or keep it. The kept words come back in a spelling exercise: first
+with letter tiles, then typed. Speed and difficulty are under *Réglages*, and
+*Mode complet* there opens the full app, whose top bar has *Mode simple* to come
+back. A device that already has decks in other languages keeps the full app until
+someone switches.
+
 ## What it does
 
 - **Decks and flashcards** with spaced repetition (it schedules each word for
   review just before you would forget it), plus an AI that suggests new words,
   examples and emoji.
+- **Meanings in your own language**: each deck has a language to learn and a
+  language its meanings, translations and notes are written in — English
+  explained in French, for example. Set both when you create the deck, or later
+  with *Edit deck*. The app's own menus are in English.
 - **Stories, dialogues and Paste mode**: generate multi-chapter stories,
   everyday spoken scripts, or *Learn* series on real topics from your word
   bank, choosing length, difficulty and *Standard* or *Casual* speech — or

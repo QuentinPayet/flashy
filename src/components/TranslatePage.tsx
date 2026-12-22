@@ -5,6 +5,7 @@ import { db, setCardFavorite, type Card, type Reveal, type TranslationSession } 
 import { ApiError, alignDialogue, gradeTranslation, writeDialogue } from '../ai'
 import { defKey } from '../text'
 import { rootCandidates } from '../lemma'
+import { meaningLanguageOf, withArticle } from '../meaningLanguage'
 import { speakIn, speechSupported, stopSpeaking } from '../speech'
 import { FavoriteButton } from './FavoriteButton'
 import { Icon } from './Icon'
@@ -32,6 +33,19 @@ const LEVEL_BLURB: Record<1 | 2 | 3, string> = {
   1: 'Bare verbs, one clause a line, tidak / bukan, time by adverb. No affixes at all.',
   2: 'Adds ber- and me- verbs, the -nya clitic, simple yang, one subordinate clause.',
   3: 'Adds di- passives, -kan / -i, particles (kok, sih, dong) and colloquial forms.',
+}
+
+/** The Indonesian labels talk about Indonesian affixes; every other language
+ *  is graded on tenses and clauses (see `grammarSpec` in ai.ts). */
+const GENERAL_LEVEL_LABEL: Record<1 | 2 | 3, string> = {
+  1: 'Simple',
+  2: 'Past & future',
+  3: 'Full spoken',
+}
+const GENERAL_LEVEL_BLURB: Record<1 | 2 | 3, string> = {
+  1: 'Short sentences in the present, one idea a line.',
+  2: 'Adds the past and the future, and one “because” or “when” a line.',
+  3: 'Adds everything people say every day: conditionals, passives and the rest.',
 }
 
 /** Letters of the root the half reveal shows. A flat three is too generous on
@@ -196,6 +210,11 @@ export function TranslatePage({ deckId, initialSessionId, onExit }: Props) {
   const effectiveCoverage = Math.min(coverage, maxCoverage)
 
   if (!deck || !cards) return null
+  const native = meaningLanguageOf(deck)
+  const levelText =
+    langCode === 'id'
+      ? { label: LEVEL_LABEL, blurb: LEVEL_BLURB }
+      : { label: GENERAL_LEVEL_LABEL, blurb: GENERAL_LEVEL_BLURB }
 
   const bankEmpty = bankCards.length === 0
 
@@ -442,11 +461,11 @@ export function TranslatePage({ deckId, initialSessionId, onExit }: Props) {
             <div className="seg-control">
               {([1, 2, 3] as const).map((l) => (
                 <button key={l} type="button" className={level === l ? 'on' : ''} onClick={() => setLevel(l)}>
-                  {l} · {LEVEL_LABEL[l]}
+                  {l} · {levelText.label[l]}
                 </button>
               ))}
             </div>
-            <p className="note no-top">{LEVEL_BLURB[level]}</p>
+            <p className="note no-top">{levelText.blurb[level]}</p>
           </div>
 
           <div className="field">
@@ -479,8 +498,8 @@ export function TranslatePage({ deckId, initialSessionId, onExit }: Props) {
           </div>
 
           <p className="note">
-            Writes a {deck.language} dialogue from your word bank, then shows you only the English.
-            You write the {deck.language} back, line by line. Tap an English word for the first
+            Writes a {deck.language} dialogue from your word bank, then shows you only the {native}.
+            You write the {deck.language} back, line by line. Tap {withArticle(native)} word for the first
             letters of its root, tap again for the whole word — every peek is recorded, nothing in
             your deck changes.
           </p>

@@ -6,9 +6,11 @@ import { ContinueReading } from './ContinueReading'
 import { FavoriteButton } from './FavoriteButton'
 import { Icon } from './Icon'
 import { ImportCsv } from './ImportCsv'
+import { DeckLanguageFields } from './DeckLanguageFields'
 import { ExportCards } from './ExportCards'
 import { GenerateCards } from './GenerateCards'
 import { generateEmojis, generateExamples } from '../ai'
+import { meaningLanguageOf } from '../meaningLanguage'
 import {
   speakIn,
   speechSupported,
@@ -74,6 +76,7 @@ export function DeckView({
   const [editingDeck, setEditingDeck] = useState(false)
   const [deckName, setDeckName] = useState('')
   const [deckLang, setDeckLang] = useState('')
+  const [deckMeaningLang, setDeckMeaningLang] = useState('')
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [emojiLoading, setEmojiLoading] = useState(false)
   /** How far the example backfill has got, as `done/total`; null when idle. */
@@ -285,6 +288,7 @@ export function DeckView({
     await db.decks.update(deckId, {
       name: deckName.trim(),
       language: deckLang.trim() || deck!.language,
+      meaningLanguage: deckMeaningLang.trim() || meaningLanguageOf(deck),
     })
     setEditingDeck(false)
   }
@@ -307,6 +311,7 @@ export function DeckView({
             onClick={() => {
               setDeckName(deck.name)
               setDeckLang(deck.language)
+              setDeckMeaningLang(meaningLanguageOf(deck))
               setEditingDeck(true)
             }}
           >
@@ -365,7 +370,7 @@ export function DeckView({
         </button>
         <button
           className="btn"
-          title="Paste any real text (WeChat, articles, menus) to read with Flashy’s dictionary"
+          title="Paste any real text (messages, articles, menus) to read with Flashy’s dictionary"
           onClick={onOpenPaste}
         >
           Paste text
@@ -645,15 +650,14 @@ export function DeckView({
                 onKeyDown={(e) => e.key === 'Enter' && saveDeck()}
               />
             </div>
-            <div className="field">
-              <label htmlFor="edit-deck-lang">Language</label>
-              <input
-                id="edit-deck-lang"
-                value={deckLang}
-                onChange={(e) => setDeckLang(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && saveDeck()}
-              />
-            </div>
+            <DeckLanguageFields
+              idPrefix="edit-deck"
+              language={deckLang}
+              meaningLanguage={deckMeaningLang}
+              onLanguage={setDeckLang}
+              onMeaningLanguage={setDeckMeaningLang}
+              onEnter={saveDeck}
+            />
             <div className="modal-actions">
               <button className="btn ghost" onClick={() => setEditingDeck(false)}>
                 Cancel

@@ -19,6 +19,8 @@ function needsSegmentation(langCode: string | null): boolean {
 export function defKey(token: string): string {
   return token
     .toLowerCase()
+    // One apostrophe: a story writes don’t where its glossary writes don't.
+    .replace(/[’ʼ]/g, "'")
     .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
 }
 
@@ -209,7 +211,12 @@ export function tokenizeWords(
     }
     return out
   }
-  if (!needsSegmentation(langCode)) return text.split(/(\s+)/)
+  if (!needsSegmentation(langCode)) {
+    const parts = text.split(/(\s+)/)
+    // English sets its dashes tight: "the door—it was open" is not one word.
+    if (langCode !== 'en' || !text.includes('—')) return parts
+    return parts.flatMap((p) => (/[^—]—|—[^—]/.test(p) ? p.split(/(—+)/).filter(Boolean) : [p]))
+  }
   const seg = new Intl.Segmenter(langCode ?? undefined, { granularity: 'word' })
   return [...seg.segment(text)].map((s) => s.segment)
 }
@@ -224,7 +231,30 @@ export function splitSentences(text: string, langCode: string | null): string[] 
     const parts = [...seg.segment(text)].map((s) => s.segment)
     if (parts.length > 0) return parts
   }
-  return text.match(/[^.!?…]+[.!?…]*\s*/gu) ?? (text.trim() ? [text] : [])
+  const parts = text.match(/[^.!?…]+[.!?…]*\s*/gu) ?? (text.trim() ? [text] : [])
+  return langCode === 'en' ? mergeFalseStops(parts) : parts
+}
+
+const TITLE_STOP = /(?:^|[\s“"'(])(?:Mr|Mrs|Ms|Dr|Prof|St|vs|etc|e\.g|i\.e)\.\s*$/
+
+/** Put back together the sentences English full stops split by mistake: after
+ *  a title (Mr. Collins), inside a number (3.50) and inside a.m. / p.m. */
+function mergeFalseStops(parts: string[]): string[] {
+  const out: string[] = []
+  for (const part of parts) {
+    const prev = out[out.length - 1]
+    const joins =
+      prev !== undefined &&
+      (TITLE_STOP.test(prev) ||
+        (/\d\.$/.test(prev) && /^\d/.test(part)) ||
+        (/(?:^|[\s\d])[aApP]\.$/.test(prev) && /^[mM]\b/.test(part)) ||
+        // "9 a.m. on Monday": a sentence never starts in lower case.
+        (/[^.]\.\s+$/.test(prev) && /^[a-z]/.test(part)) ||
+        (/\b[eEiI]\.$/.test(prev) && /^[geGE]\./.test(part)))
+    if (joins) out[out.length - 1] = prev + part
+    else out.push(part)
+  }
+  return out
 }
 
 /** Number of words in a text — segmentation-aware, so Thai/Chinese count words, not

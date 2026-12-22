@@ -42,14 +42,20 @@ export function extractHanChars(word: string): string[] {
   return out
 }
 
-export function getCachedZhChar(ch: string): ZhCharInfo | undefined {
-  return ensureCache().get(ch)
+/** Breakdowns explained in another language are kept apart; English ones keep
+ *  the bare character as their key, as they always have. */
+function cacheKey(ch: string, native?: string): string {
+  return !native || native === 'English' ? ch : `${native}:${ch}`
 }
 
-export function saveCachedZhChars(entries: Map<string, ZhCharInfo>): void {
+export function getCachedZhChar(ch: string, native?: string): ZhCharInfo | undefined {
+  return ensureCache().get(cacheKey(ch, native))
+}
+
+export function saveCachedZhChars(entries: Map<string, ZhCharInfo>, native?: string): void {
   if (entries.size === 0) return
   const cache = ensureCache()
-  for (const [k, v] of entries) cache.set(k, v)
+  for (const [k, v] of entries) cache.set(cacheKey(k, native), v)
   while (cache.size > MAX_CACHE_ENTRIES) {
     const oldest = cache.keys().next().value
     if (oldest === undefined) break

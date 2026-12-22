@@ -68,6 +68,13 @@ const LANG_CODES: Record<string, string> = {
   filipino: 'fil',
   swahili: 'sw',
   english: 'en',
+  anglais: 'en',
+  inglés: 'en',
+  ingles: 'en',
+  inglês: 'en',
+  inglese: 'en',
+  englisch: 'en',
+  inggris: 'en',
 }
 
 export function langCodeFor(language: string): string | null {
@@ -164,6 +171,8 @@ export interface SpeakOptions {
   /** Fallback language when no explicit voice is set. */
   lang?: string
   rate?: number
+  /** Reports the character the voice has reached, where supported. */
+  onChar?: (index: number) => void
 }
 
 /** Resolves when the utterance finishes (or is cancelled / fails). */
@@ -180,6 +189,7 @@ export function speak(text: string, opts: SpeakOptions = {}): Promise<void> {
       u.lang = opts.lang
     }
     u.rate = opts.rate ?? 1
+    if (opts.onChar) u.onboundary = (e) => opts.onChar?.(e.charIndex)
     u.onend = () => resolve()
     u.onerror = () => resolve()
     speechSynthesis.speak(u)

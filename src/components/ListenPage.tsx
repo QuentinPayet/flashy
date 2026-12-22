@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { useDeck } from '../useDeck'
+import { meaningLanguageOf } from '../meaningLanguage'
 import { bumpListening, db, inRotation, setCardFavorite, type Card } from '../db'
 import { useFlushLoop } from '../useFlushLoop'
 import { startOfToday } from '../time'
 import { FavoriteButton } from './FavoriteButton'
 import { Icon } from './Icon'
 import {
+  langCodeFor,
   loadVoices,
   onVoicesChanged,
   preferredVoice,
@@ -50,7 +52,7 @@ const SEQUENCES: readonly Sequence[] = [
   },
   {
     id: 'en-3x',
-    name: 'English, then 3×',
+    name: 'Meaning, then 3×',
     steps: ['meaning', 'word', 'word', 'word', 2000],
   },
   {
@@ -77,12 +79,12 @@ function sequenceById(id: string): Sequence {
 }
 
 /** Human-readable preview of a sequence, using the deck's own language name. */
-function describeSequence(seq: Sequence, language: string): string {
+function describeSequence(seq: Sequence, language: string, native: string): string {
   const label = (step: Step) =>
     typeof step === 'number'
       ? `${step >= 1000 ? `${step / 1000}s` : `${step}ms`} pause`
       : step === 'meaning'
-        ? 'English'
+        ? native
         : step === 'word'
           ? language
           : 'example'
@@ -188,6 +190,8 @@ function useListeningTimer(deckId: number, playing: boolean) {
 
 export function ListenPage({ deckId, cardIds, title, exitLabel, onExit }: Props) {
   const { deck, cards, langCode } = useDeck(deckId)
+  const native = meaningLanguageOf(deck)
+  const meaningCode = langCodeFor(native)
   const explicitIdsKey = cardIds?.join(',') ?? ''
   const explicitCards = useLiveQuery(
     async () => {
@@ -263,9 +267,9 @@ export function ListenPage({ deckId, cardIds, title, exitLabel, onExit }: Props)
   if (!deck || !cards || (cardIds && !explicitCards)) return null
 
   const targetVoices = voicesFor(voices, langCode)
-  const englishVoices = voicesFor(voices, 'en')
+  const meaningVoices = voicesFor(voices, meaningCode)
   const targetVoice = preferredVoice(voices, langCode)
-  const englishVoice = preferredVoice(voices, 'en')
+  const meaningVoice = preferredVoice(voices, meaningCode)
 
   async function playFrom(startCycle: number, startIdx: number) {
     const my = ++runRef.current
@@ -294,8 +298,8 @@ export function ListenPage({ deckId, cardIds, title, exitLabel, onExit }: Props)
           await delay(300)
           if (runRef.current !== my) return
           await speak(text, {
-            voice: step === 'meaning' ? preferredVoice(v, 'en') : preferredVoice(v, langCode),
-            lang: step === 'meaning' ? 'en' : (langCode ?? undefined),
+            voice: step === 'meaning' ? preferredVoice(v, meaningCode) : preferredVoice(v, langCode),
+            lang: (step === 'meaning' ? meaningCode : langCode) ?? undefined,
             rate: opts.rate,
           })
         }
@@ -485,7 +489,7 @@ export function ListenPage({ deckId, cardIds, title, exitLabel, onExit }: Props)
               ))}
             </select>
             <p className="note sequence-preview">
-              {describeSequence(sequenceById(options.sequenceId), deck.language)}
+              {describeSequence(sequenceById(options.sequenceId), deck.language, native)}
             </p>
           </div>
 
@@ -592,17 +596,17 @@ export function ListenPage({ deckId, cardIds, title, exitLabel, onExit }: Props)
           </details>
 
           <div className="field">
-            <label htmlFor="listen-voice-en">English voice</label>
-            {englishVoices.length > 0 ? (
+            <label htmlFor="listen-voice-en">{native} voice</label>
+            {meaningVoices.length > 0 ? (
               <select
                 id="listen-voice-en"
-                value={englishVoice?.name ?? ''}
+                value={meaningVoice?.name ?? ''}
                 onChange={(e) => {
-                  savePreferredVoice('en', e.target.value)
+                  if (meaningCode) savePreferredVoice(meaningCode, e.target.value)
                   setVoices([...voices])
                 }}
               >
-                {englishVoices.map((v) => (
+                {meaningVoices.map((v) => (
                   <option key={v.name} value={v.name}>
                     {v.name} ({v.lang})
                   </option>
@@ -610,7 +614,7 @@ export function ListenPage({ deckId, cardIds, title, exitLabel, onExit }: Props)
               </select>
             ) : (
               <>
-                <p className="note">No English voice detected — the browser default will be used.</p>
+                <p className="note">No {native} voice detected — the browser default will be used.</p>
                 <button className="btn ghost small" onClick={refreshVoices}>
                   ↻ Retry voice detection
                 </button>

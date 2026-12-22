@@ -5,6 +5,9 @@ export interface Deck {
   id: number
   name: string
   language: string
+  /** The language meanings, translations and notes are written in. Absent
+   *  means English (see `meaningLanguage.ts`). Plain, not indexed. */
+  meaningLanguage?: string
   createdAt: number
 }
 
@@ -297,6 +300,9 @@ export interface SavedStory {
   id: number
   deckId: number
   title: string
+  /** Written for simple mode: one sentence per paragraph, and the same number
+   *  of paragraphs in `translation`. Plain, not indexed. */
+  simple?: boolean
   story: string
   translation: string
   glossary: {
@@ -568,6 +574,13 @@ export interface AppSettings {
   newPerSession: number
   scheduler: Scheduler
   dailyGoal: number // target reviews per day
+  /** The French, audio-first screens (see `src/simple`). Unset until somebody
+   *  chooses: then on, unless there are decks in other languages. */
+  simpleMode?: boolean
+  /** How hard simple mode's stories are. Unset means 1, the easiest. */
+  simpleLevel?: 1 | 2 | 3
+  /** How fast simple mode reads English. Unset means slowly. */
+  simpleRate?: number
   /** Pronounce the word aloud when it appears during study. */
   autoSpeak: boolean
   /** Show the card's emoji mnemonic alongside the word during study. */
