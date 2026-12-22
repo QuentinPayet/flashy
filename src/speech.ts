@@ -171,6 +171,8 @@ export interface SpeakOptions {
   /** Fallback language when no explicit voice is set. */
   lang?: string
   rate?: number
+  /** Reports the character the voice has reached, where supported. */
+  onChar?: (index: number) => void
 }
 
 /** Resolves when the utterance finishes (or is cancelled / fails). */
@@ -187,6 +189,7 @@ export function speak(text: string, opts: SpeakOptions = {}): Promise<void> {
       u.lang = opts.lang
     }
     u.rate = opts.rate ?? 1
+    if (opts.onChar) u.onboundary = (e) => opts.onChar?.(e.charIndex)
     u.onend = () => resolve()
     u.onerror = () => resolve()
     speechSynthesis.speak(u)

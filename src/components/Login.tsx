@@ -13,7 +13,7 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
     const result = await login(password)
     setBusy(false)
     if (result.ok) onSuccess()
-    else setError(result.error ?? 'Sign-in failed.')
+    else setError(result.status === 401 ? 'Ce n’est pas le bon mot de passe.' : 'Connexion impossible. Vérifiez internet, puis réessayez.')
   }
 
   return (
@@ -23,19 +23,19 @@ export function Login({ onSuccess }: { onSuccess: () => void }) {
           <span className="brand-dot" />
           Flashy
         </div>
-        <p className="note login-note">This app is private. Enter the password to continue.</p>
+        <p className="note login-note">Écrivez le mot de passe pour entrer.</p>
         <input
           className="search login-input"
           type="password"
           autoFocus
-          placeholder="Password"
+          placeholder="Mot de passe"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           onKeyDown={(e) => e.key === 'Enter' && submit()}
         />
         {error && <p className="note error-note">{error}</p>}
         <button className="btn primary login-btn" onClick={submit} disabled={busy || !password}>
-          {busy ? 'Checking…' : 'Enter'}
+          {busy ? 'Un instant…' : 'Entrer'}
         </button>
       </div>
     </div>

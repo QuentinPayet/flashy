@@ -3,7 +3,10 @@ import { updateAppBadge } from './badge'
 import { checkAuth, wasAuthed } from './auth'
 import { liveQuery } from 'dexie'
 import { db, recordDailySnapshot, type StoryKind } from './db'
-import { useSettings } from './useSettings'
+import { useLiveQuery } from 'dexie-react-hooks'
+import { langCodeFor } from './speech'
+import { saveSettings, useSettings } from './useSettings'
+import { SimpleApp } from './simple/SimpleApp'
 import { dailySheetSave } from './sheets'
 import { watchAutoKnown } from './autoKnown'
 import { deckToScanInto, storyToRead } from './shortcuts'
@@ -202,18 +205,17 @@ async function resolveShortcut(to: 'scan' | 'read', lang: string): Promise<Route
   return { name: 'decks' }
 }
 
+/** Sign-in, the background jobs and the theme, around whichever of the two
+ *  faces of the app is showing: simple mode or the full one. */
 export default function App() {
-  const [route, setRoute] = useState<Route>(initialRoute)
-  const [storyDraft, setStoryDraft] = useState<{
-    deckId: number
-    kind: StoryKind
-    topic?: string
-    targetWords?: string[]
-  } | null>(null)
-  const [drillIds, setDrillIds] = useState<number[]>(loadDrillIds)
-  const [drillMeta, setDrillMeta] = useState<DrillMeta>(loadDrillMeta)
   const [authed, setAuthed] = useState<boolean | null>(() => wasAuthed() || null)
   const settings = useSettings()
+  // Until somebody chooses: simple, unless there are decks in other languages.
+  const simple = useLiveQuery(async () => {
+    const chosen = (await db.settings.get('app'))?.simpleMode
+    if (chosen !== undefined) return chosen
+    return (await db.decks.toArray()).every((d) => langCodeFor(d.language) === 'en')
+  })
 
   // A device that has signed in before opens straight away and is checked in
   // the background: on a network that blocks the server, waiting for the
@@ -280,6 +282,30 @@ export default function App() {
     else root.dataset.theme = settings.theme
   }, [settings.theme])
 
+  if (authed === null || simple === undefined) return null
+  if (!authed) return <Login onSuccess={() => setAuthed(true)} />
+  if (!simple) return <FullApp />
+  return (
+    <SimpleApp
+      onFullMode={() => {
+        history.replaceState(null, '', '#/')
+        void saveSettings({ simpleMode: false })
+      }}
+    />
+  )
+}
+
+function FullApp() {
+  const [route, setRoute] = useState<Route>(initialRoute)
+  const [storyDraft, setStoryDraft] = useState<{
+    deckId: number
+    kind: StoryKind
+    topic?: string
+    targetWords?: string[]
+  } | null>(null)
+  const [drillIds, setDrillIds] = useState<number[]>(loadDrillIds)
+  const [drillMeta, setDrillMeta] = useState<DrillMeta>(loadDrillMeta)
+
   // Reflect the route in the URL hash (for back/forward + shareable links)
   // and remember it so reopening the app returns the user where they were.
   useEffect(() => {
@@ -323,9 +349,6 @@ export default function App() {
   useEffect(() => {
     updateAppBadge()
   }, [route])
-
-  if (authed === null) return null
-  if (!authed) return <Login onSuccess={() => setAuthed(true)} />
 
   if (route.name === 'shortcut') return null
 
@@ -389,12 +412,15 @@ export default function App() {
           Flashy
         </button>
         <nav className="nav">
-          {navLink('decks', 'Home')}
-          {navLink('favorites', 'Favorites')}
-          {navLink('dashboard', 'Dashboard')}
-          {navLink('options', 'Options')}
+          {navLink('decks', 'Accueil')}
+          {navLink('favorites', 'Favoris')}
+          {navLink('dashboard', 'Progrès')}
+          {navLink('options', 'Réglages')}
         </nav>
         <div className="spacer" />
+        <button className="btn small" onClick={() => void saveSettings({ simpleMode: true })}>
+          Mode simple
+        </button>
         {(inDeckFlow || inSessionFlow) && (
           <button
             className="btn ghost small"
@@ -406,7 +432,7 @@ export default function App() {
                   : setRoute({ name: 'deck', deckId: (route as { deckId: number }).deckId })
             }
           >
-            ← Back
+            ← Retour
           </button>
         )}
       </header>

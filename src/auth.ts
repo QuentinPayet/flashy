@@ -50,7 +50,7 @@ export async function checkAuth(): Promise<boolean> {
   return false
 }
 
-export async function login(password: string): Promise<{ ok: boolean; error?: string }> {
+export async function login(password: string): Promise<{ ok: boolean; error?: string; status?: number }> {
   try {
     const res = await fetch('/api/login', {
       method: 'POST',
@@ -62,7 +62,7 @@ export async function login(password: string): Promise<{ ok: boolean; error?: st
       return { ok: true }
     }
     const body = await res.json().catch(() => null)
-    return { ok: false, error: body?.error ?? `Sign-in failed (${res.status})` }
+    return { ok: false, status: res.status, error: body?.error ?? `Sign-in failed (${res.status})` }
   } catch {
     return { ok: false, error: 'Could not reach the server.' }
   }
