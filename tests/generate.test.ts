@@ -87,11 +87,16 @@ describe('model and thinking', () => {
     expect(sent.body.data).toEqual({ title: 't' })
   })
 
-  it('runs a minimal-effort call with no thinking at all', async () => {
-    const calls = stubFetch(() => ok())
-    const { req, res } = reqRes(ask({ effort: 'minimal' }))
+  it('asks each model for the least thinking it accepts on a minimal-effort call', async () => {
+    const calls = stubFetch((model) => (model === 'gemini-3.5-flash-lite' ? ok() : fail(503)))
+    const { req, res, sent } = reqRes(ask({ effort: 'minimal' }))
     await (await handler())(req, res)
-    expect(calls[0].thinking).toEqual({ thinkingBudget: 0 })
+    expect(calls).toEqual([
+      { model: 'gemini-3.8-flash', thinking: { thinkingLevel: 'LOW' } },
+      { model: 'gemini-3.6-flash', thinking: { thinkingLevel: 'MINIMAL' } },
+      { model: 'gemini-3.5-flash-lite', thinking: { thinkingLevel: 'MINIMAL' } },
+    ])
+    expect(sent.body.meta).toMatchObject({ model: 'gemini-3.5-flash-lite', rescued: true })
   })
 
   it('follows the reader\'s "think harder" setting when the caller names no effort', async () => {
@@ -124,13 +129,40 @@ describe('model and thinking', () => {
 })
 
 describe('fallback', () => {
+  it('shares a short budget evenly when every model hangs', async () => {
+    vi.useFakeTimers()
+    const slices: number[] = []
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      slices.push(ms)
+      vi.setSystemTime(Date.now() + ms)
+      return new AbortController().signal
+    })
+    try {
+      stubFetch(() => timedOut())
+      const { req, res, sent } = reqRes(ask({ tier: 'story', budgetMs: 90_000 }))
+      await (await handler())(req, res)
+      expect(slices).toEqual([30_000, 30_000, 30_000])
+      expect(sent.status).toBe(504)
+    } finally {
+      timeout.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('never hands thought-out prose to the smallest model', async () => {
+    const calls = stubFetch(() => fail(503))
+    const { req, res } = reqRes(ask({ tier: 'story', effort: 'medium' }))
+    await (await handler())(req, res)
+    expect(calls.map((c) => c.model)).toEqual(['gemini-3.8-flash', 'gemini-3.6-flash'])
+  })
+
   it('moves to the fallback model when the first one times out, and says so', async () => {
     const calls = stubFetch((model) => (model === 'gemini-3.8-flash' ? timedOut() : ok()))
     const { req, res, sent } = reqRes(ask({ tier: 'story', effort: 'medium' }))
     await (await handler())(req, res)
-    expect(calls.map((c) => c.model)).toEqual(['gemini-3.8-flash', 'gemini-3.7-flash'])
+    expect(calls.map((c) => c.model)).toEqual(['gemini-3.8-flash', 'gemini-3.6-flash'])
     expect(sent.status).toBe(200)
-    expect(sent.body.meta).toMatchObject({ model: 'gemini-3.7-flash', rescued: true })
+    expect(sent.body.meta).toMatchObject({ model: 'gemini-3.6-flash', rescued: true })
   })
 
   it('falls back from plan model to story model, then fallback model', async () => {
@@ -149,10 +181,10 @@ describe('fallback', () => {
     expect(calls2.map((c) => c.model)).toEqual([
       'gemini-3.1-pro-preview',
       'gemini-3.8-flash',
-      'gemini-3.7-flash',
+      'gemini-3.6-flash',
     ])
     expect(r2.sent.status).toBe(200)
-    expect(r2.sent.body.meta).toMatchObject({ model: 'gemini-3.7-flash', rescued: true })
+    expect(r2.sent.body.meta).toMatchObject({ model: 'gemini-3.6-flash', rescued: true })
   })
 
   it('falls back on a busy, overloaded or retired model', async () => {
@@ -176,7 +208,7 @@ describe('fallback', () => {
 
   it('reports the failure once the fallback has failed too', async () => {
     const calls = stubFetch(() => fail(503, 'overloaded'))
-    const { req, res, sent } = reqRes(ask())
+    const { req, res, sent } = reqRes(ask({ effort: 'medium' }))
     await (await handler())(req, res)
     expect(calls).toHaveLength(2)
     expect(sent.status).toBe(503)
@@ -185,7 +217,7 @@ describe('fallback', () => {
   it('tries once when the fallback is the same model', async () => {
     process.env.FALLBACK_MODEL = 'gemini-3.8-flash'
     const calls = stubFetch(() => fail(503))
-    const { req, res } = reqRes(ask())
+    const { req, res } = reqRes(ask({ effort: 'medium' }))
     await (await handler())(req, res)
     expect(calls).toHaveLength(1)
   })

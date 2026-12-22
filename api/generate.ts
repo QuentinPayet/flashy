@@ -23,22 +23,34 @@ function modelFor(tier: Tier): string {
 }
 
 /** Where a request goes when its model is down, busy or too slow. Different
- *  from the primary so a bad day on one model isn't a bad day for the app. */
+ *  from the primary so a bad day on one model isn't a bad day for the app.
+ *  Not gemini-3.7-flash: Google now routes that id to gemini-3.8-flash, so
+ *  falling back to it waits on the very model that just failed
+ *  (ai.google.dev/gemini-api/docs/deprecations). */
 function fallbackModel(): string {
-  return process.env.FALLBACK_MODEL || 'gemini-3.7-flash'
+  return process.env.FALLBACK_MODEL || 'gemini-3.6-flash'
 }
 
+/** Last stop for minimal-effort calls only: small and quick, good enough for
+ *  short mechanical asks, not for prose that was meant to be thought about. */
+const LAST_RESORT_MODEL = 'gemini-3.5-flash-lite'
+
 /** How hard the model thinks before answering.
- *  - minimal: no thinking. Right for mechanical passes, and by far the fastest.
+ *  - minimal: as little as the model allows. Right for mechanical passes, and
+ *    by far the fastest.
  *  - medium: the story. Inventing something worth reading needs a moment of
  *    planning; writing it at no thinking gave the model's first, flattest idea.
  *  - high: what the reader's "think harder" setting asks for. */
 type Effort = 'minimal' | 'medium' | 'high'
 
-const THINKING: Record<Effort, object> = {
-  minimal: { thinkingBudget: 0 },
-  medium: { thinkingLevel: 'MEDIUM' },
-  high: { thinkingLevel: 'HIGH' },
+/** Models that accept thinkingLevel MINIMAL. The others (3.7 and 3.8 Flash,
+ *  Pro) answer it with a 400, and LOW is their floor. `thinkingBudget: 0` is
+ *  the 2.5 way of asking and does not turn thinking off on Gemini 3. */
+const TAKES_MINIMAL = /^gemini-3\.(\d-flash-lite|[56]-flash)/
+
+function thinkingFor(model: string, effort: Effort): { thinkingLevel: string } {
+  if (effort === 'minimal') return { thinkingLevel: TAKES_MINIMAL.test(model) ? 'MINIMAL' : 'LOW' }
+  return { thinkingLevel: effort === 'high' ? 'HIGH' : 'MEDIUM' }
 }
 
 /** The function is killed at its maxDuration (300s — see vercel.json). The
@@ -46,8 +58,8 @@ const THINKING: Record<Effort, object> = {
  *  what happens when a model runs long. */
 const FUNCTION_BUDGET_MS = 290_000
 
-/** Held back from the first model so the fallback still has time to answer.
- *  Never more than half of what's left. */
+/** Held back from a model so the ones after it still have time to answer.
+ *  Never more than their even share of what's left. */
 const FALLBACK_RESERVE_MS = 70_000
 
 /** Nothing useful comes back from a slice shorter than this. */
@@ -194,7 +206,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const models =
     tier === 'plan'
       ? [...new Set([primary, modelFor('story'), fallback])]
-      : [...new Set([primary, fallback])]
+      : [...new Set([primary, fallback, ...(effort === 'minimal' ? [LAST_RESORT_MODEL] : [])])]
   let fellBack = false
 
   try {
@@ -204,13 +216,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       model = m
       fellBack = i > 0
       const left = budget - (Date.now() - started)
-      const last = i === models.length - 1
-      const slice = last ? left : left - Math.min(FALLBACK_RESERVE_MS, Math.floor(left / 2))
+      const after = models.length - 1 - i
+      const last = after === 0
+      const slice = left - Math.min(FALLBACK_RESERVE_MS, Math.floor((left * after) / (after + 1)))
       if (slice < MIN_SLICE_MS) {
         throw new UpstreamError(504, 'Ran out of time before the model answered.')
       }
       try {
-        data = await callModel(apiKey, m, prompt, schema, THINKING[effort], slice)
+        data = await callModel(apiKey, m, prompt, schema, thinkingFor(m, effort), slice)
         break
       } catch (e) {
         if (last || !worthFallingBack(e)) throw e
@@ -255,7 +268,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // call was slow.
     const meta = {
       model,
-      thinking: THINKING[effort],
+      thinking: thinkingFor(model, effort),
       ms: Date.now() - started,
       promptTokens: usage.promptTokenCount,
       outputTokens: usage.candidatesTokenCount,
