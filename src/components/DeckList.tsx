@@ -2,11 +2,13 @@ import { useEffect, useMemo, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { db } from '../db'
 import { BUILD, buildLabel } from '../build'
+import { suggestedMeaningLanguage } from '../meaningLanguage'
 import { langCodeFor } from '../speech'
 import { formatDuration, startOfToday } from '../time'
 import { getZhBaseWords, loadZhBaseWords } from '../zhLexicon'
 import { formatBankDay, useColumnPick } from './dashboard/chartUtils'
 import { buildLanguageHomeSummaries, HOME_CHART_DAYS } from './homeSummary'
+import { DeckLanguageFields } from './DeckLanguageFields'
 import { Icon } from './Icon'
 
 interface Props {
@@ -113,7 +115,11 @@ export function DeckList({
 }: Props) {
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
-  const [language, setLanguage] = useState('Bahasa Indonesia')
+  const [language, setLanguage] = useState('English')
+  // Follows the language being learned until it is chosen by hand.
+  const [chosenMeaning, setMeaningLanguage] = useState<string | null>(null)
+  const meaningLanguage = chosenMeaning ?? suggestedMeaningLanguage(language)
+  const canCreate = !!name.trim() && !!meaningLanguage.trim()
   const [zhBaseWords, setZhBaseWords] = useState<Set<string> | null>(() => getZhBaseWords())
 
   const data = useLiveQuery(async () => {
@@ -148,14 +154,16 @@ export function DeckList({
 
   async function createDeck() {
     const trimmed = name.trim()
-    if (!trimmed) return
+    if (!trimmed || !canCreate) return
     const id = await db.decks.add({
       name: trimmed,
       language: language.trim() || 'Unknown',
+      meaningLanguage: meaningLanguage.trim(),
       createdAt: Date.now(),
     })
     setCreating(false)
     setName('')
+    setMeaningLanguage(null)
     onOpen(id)
   }
 
@@ -390,20 +398,19 @@ export function DeckList({
                 placeholder="e.g. Everyday verbs"
               />
             </div>
-            <div className="field">
-              <label htmlFor="deck-lang">Language</label>
-              <input
-                id="deck-lang"
-                value={language}
-                onChange={(e) => setLanguage(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && createDeck()}
-              />
-            </div>
+            <DeckLanguageFields
+              idPrefix="deck"
+              language={language}
+              meaningLanguage={meaningLanguage}
+              onLanguage={setLanguage}
+              onMeaningLanguage={setMeaningLanguage}
+              onEnter={createDeck}
+            />
             <div className="modal-actions">
               <button className="btn ghost" onClick={() => setCreating(false)}>
                 Cancel
               </button>
-              <button className="btn primary" onClick={createDeck} disabled={!name.trim()}>
+              <button className="btn primary" onClick={createDeck} disabled={!canCreate}>
                 Create
               </button>
             </div>

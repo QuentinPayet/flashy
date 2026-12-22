@@ -9,6 +9,14 @@ import {
   type StoryKind,
   type StoryRegister,
 } from './db'
+import {
+  EN_ACCEPTANCE,
+  EN_GLOSS_RULE,
+  EN_LEVELS,
+  EN_SPOKEN_RULES,
+  EN_STORY_BANNED,
+} from './englishRules'
+import { DEFAULT_MEANING_LANGUAGE, isEnglish, meaningLanguageOf, withArticle } from './meaningLanguage'
 import { langCodeFor } from './speech'
 import { countWords, defKey, splitSentences, tokenizeWords } from './text'
 
@@ -237,6 +245,7 @@ export function buildGenerateCardsPrompt(opts: {
   level?: CardLevel
 }): string {
   const { deck, existingWords, blacklistedWords, topic, count = 20, level = 'basics' } = opts
+  const native = meaningLanguageOf(deck)
   const langCode = langCodeFor(deck.language)
   const exclusions = [...existingWords, ...blacklistedWords]
 
@@ -269,12 +278,15 @@ export function buildGenerateCardsPrompt(opts: {
 
   return [
     `Generate ${count} vocabulary flashcards for a learner of ${deck.language}.`,
-    `The deck is called "${deck.name}". Meanings and example translations are in English.`,
+    `The deck is called "${deck.name}". Meanings and example translations are in ${native}.`,
     topicLine,
     ...levelLines,
-    `Each card needs: the word in ${deck.language}, a concise English meaning, a natural example sentence in ${deck.language} that uses the word, an English translation of that sentence, and an "emoji" field with 1-2 emoji that visually evoke the word's meaning (a memory aid).`,
+    `Each card needs: the word in ${deck.language}, a concise ${native} meaning, a natural example sentence in ${deck.language} that uses the word, ${withArticle(native)} translation of that sentence, and an "emoji" field with 1-2 emoji that visually evoke the word's meaning (a memory aid).`,
     `Use casual, everyday conversational ${deck.language} — the register people actually speak in daily life, not formal or literary language.`,
     ...(langCode === 'zh' ? ZH_SPOKEN_RULES : []),
+    langCode === 'en'
+      ? `Give verbs in their plain form ("go", not "went" or "to go") and nouns in the singular without an article. Common phrasal verbs and fixed expressions ("look for", "by the way") are welcome as entries of their own.`
+      : '',
     ROMAN_RULE(deck.language, 'each word'),
     exclusions.length > 0
       ? `Do NOT include any of these words (already known or unwanted): ${exclusions.join(', ')}`
@@ -374,8 +386,9 @@ export async function generateExamples(
   deck: Deck,
   words: { word: string; meaning: string }[],
 ): Promise<Map<string, GeneratedExample>> {
+  const native = meaningLanguageOf(deck)
   const prompt = [
-    `For each ${deck.language} vocabulary word below, write one natural example sentence in ${deck.language} that uses the word, plus an English translation of that sentence.`,
+    `For each ${deck.language} vocabulary word below, write one natural example sentence in ${deck.language} that uses the word, plus ${withArticle(native)} translation of that sentence.`,
     `Use casual, everyday conversational ${deck.language} — the register people actually speak in daily life, not formal or literary language.`,
     `Keep sentences short (roughly 6–12 words) and make the word's meaning clear from the context. Use the word in the exact sense given.`,
     `Return every word exactly as given, each with its sentence.`,
@@ -436,10 +449,14 @@ function FREQ_RULE(language: string): string {
   return `Give every entry a "band" — how common the word is in everyday ${language}, as an integer: 1 if it is among the 500 most frequent words, 2 within the top 1,000, 3 within the top 2,000, 4 within the top 4,000, 5 if rarer than that. Judge the dictionary form's frequency, not the inflected one's. Personal names get 5.`
 }
 
-function MEMORY_RULE(language: string): string {
+function MEMORY_RULE(language: string, native: string): string {
+  const eg =
+    langCodeFor(language) === 'en'
+      ? `e.g. "went" from "go", "children" from "child", "careful" from "care"`
+      : `e.g. Indonesian "makanya" from "makan" (to eat), "berjalan" from "jalan" (road, to walk)`
   return [
     `Give an "emoji" field (1-2 emoji) ONLY to content words concrete enough to picture instantly — a thing, an action, a vivid quality. Leave it off function words, names, numbers, and abstractions no emoji really depicts.`,
-    `Where a word is derived or inflected from a simpler ${language} base word, give "root" (that base word, in its dictionary form) and "rootMeaning" (its English meaning) — e.g. Indonesian "makanya" from "makan" (to eat), "berjalan" from "jalan" (road, to walk). Omit both when the word already IS its own base, or when the base is not itself a real ${language} word.`,
+    `Where a word is derived or inflected from a simpler ${language} base word, give "root" (that base word, in its dictionary form) and "rootMeaning" (its ${native} meaning) — ${eg}. Omit both when the word already IS its own base, or when the base is not itself a real ${language} word.`,
   ].join('\n')
 }
 
@@ -447,7 +464,13 @@ function MEMORY_RULE(language: string): string {
  *  with, and "no, not" for nggak hides that it is the tidak they already know.
  *  Naming the standard form links the two. */
 function CASUAL_FORM_RULE(language: string): string {
-  const eg = langCodeFor(language) === 'id' ? ` — e.g. "nggak": "no, not (casual for tidak)", "udah": "already (casual for sudah)"` : ''
+  const code = langCodeFor(language)
+  const eg =
+    code === 'id'
+      ? ` — e.g. "nggak": "no, not (casual for tidak)", "udah": "already (casual for sudah)"`
+      : code === 'en'
+        ? ` — e.g. "gonna" ends with "(casual for going to)". Ordinary contractions (don't, it's) are not casual forms`
+        : ''
   return `Where a word is a casual spoken form of a more standard ${language} word, end its meaning with "(casual for <standard form>)"${eg}.`
 }
 
@@ -465,6 +488,13 @@ const NON_LATIN_CODES = new Set([
   'he',
   'ml',
 ])
+
+/** Said once more, plainly, where a prompt asks for free text without naming
+ *  its language: left unsaid, a prompt written in English is answered in it.
+ *  Empty for English, so those prompts are unchanged. */
+export function NATIVE_RULE(native: string, what: string): string {
+  return isEnglish(native) ? '' : `LANGUAGE OF YOUR ANSWER — write ${what} in ${native}, not in English.`
+}
 
 export function requiresRoman(language: string): boolean {
   const code = langCodeFor(language)
@@ -682,6 +712,7 @@ function vocabSpec(language: string, band: VocabBand): string {
     `Test every word: would someone a few months into learning ${language} know it? If not, replace it.`,
   ]
   if (langCodeFor(language) === 'id') rules.push(...ID_STORY_BANNED)
+  if (langCodeFor(language) === 'en') rules.push(...EN_STORY_BANNED)
   return [
     `VOCABULARY — ${band.cefr}.`,
     ...rules.map((r) => `• ${r}`),
@@ -740,6 +771,7 @@ async function translateStory(
   onMeta?: (m: CallMeta) => void,
   isScript = false,
 ): Promise<{ translation: string; summary: string }> {
+  const native = meaningLanguageOf(deck)
   const langCode = langCodeFor(deck.language)
   const scripted = kind === 'dialogue' || isScript
   const noun =
@@ -755,12 +787,12 @@ async function translateStory(
   const promptFor = (chunk: string) =>
     [
       chunks.length > 1
-        ? `Translate this EXTRACT from a ${deck.language} ${noun} into natural English. Other extracts are handled separately — translate only the text below, all of it, and nothing else. Return it as one string in "translation".`
-        : `Translate this ${deck.language} ${noun} into natural English. Return the whole translation as one string in "translation".`,
+        ? `Translate this EXTRACT from a ${deck.language} ${noun} into natural ${native}. Other extracts are handled separately — translate only the text below, all of it, and nothing else. Return it as one string in "translation".`
+        : `Translate this ${deck.language} ${noun} into natural ${native}. Return the whole translation as one string in "translation".`,
       scripted
         ? `Keep every [Scene header] line, every speaker label (Name: / Name：), and blank lines between turns 1-for-1, and translate every line — do not summarise, abridge, merge turns, or add anything.`
         : `Keep the paragraph breaks of the original, keep dialogue inside quotation marks “…”, and translate every line — do not summarise, abridge or add anything.`,
-      `Write English a person would actually write: idiomatic, not a word-for-word calque of the ${deck.language}.`,
+      `Write ${native} a person would actually write: idiomatic, not a word-for-word calque of the ${deck.language}.`,
       `Text:\n${chunk}`,
     ].join('\n')
 
@@ -771,12 +803,12 @@ async function translateStory(
   const summaryPrompt = [
     `Below is a finished ${noun} in ${deck.language}, for a language learner.`,
     kind === 'learn'
-      ? `Return "summary": what this text explains, in English, at most ${SUMMARY_MAX_WORDS} words. It is shown to the learner BEFORE they read, so they can spend their attention on the language rather than on working out what is being said. Plain and concrete — the main idea, and the people, places and dates it goes through. No questions, no commentary on the text.`
+      ? `Return "summary": what this text explains, in ${native}, at most ${SUMMARY_MAX_WORDS} words. It is shown to the learner BEFORE they read, so they can spend their attention on the language rather than on working out what is being said. Plain and concrete — the main idea, and the people, places and dates it goes through. No questions, no commentary on the text.`
       : kind === 'paste'
-        ? `Return "summary": what this text is about, in English, at most ${SUMMARY_MAX_WORDS} words. It is shown to the learner BEFORE they read, so they can spend their attention on the language rather than on working out what is happening. Plain and concrete — who, where, what is being said. No questions, no commentary on the text.`
+        ? `Return "summary": what this text is about, in ${native}, at most ${SUMMARY_MAX_WORDS} words. It is shown to the learner BEFORE they read, so they can spend their attention on the language rather than on working out what is happening. Plain and concrete — who, where, what is being said. No questions, no commentary on the text.`
         : kind === 'dialogue'
-          ? `Return "summary": the situation and main friction or twist in this dialogue, in English, at most ${SUMMARY_MAX_WORDS} words. It is shown to the learner BEFORE they read, so they know the scene and who is talking. Plain and concrete — who, where, and what complication comes up. No questions, no commentary.`
-          : `Return "summary": the plot of this story in English, at most ${SUMMARY_MAX_WORDS} words. It is shown to the learner BEFORE they read, so they can spend their attention on the language rather than on working out what is happening. Plain and concrete — who, where, what happens — naming the characters. No suspense-building, no questions, no commentary on the story.`,
+          ? `Return "summary": the situation and main friction or twist in this dialogue, in ${native}, at most ${SUMMARY_MAX_WORDS} words. It is shown to the learner BEFORE they read, so they know the scene and who is talking. Plain and concrete — who, where, and what complication comes up. No questions, no commentary.`
+          : `Return "summary": the plot of this story in ${native}, at most ${SUMMARY_MAX_WORDS} words. It is shown to the learner BEFORE they read, so they can spend their attention on the language rather than on working out what is happening. Plain and concrete — who, where, what happens — naming the characters. No suspense-building, no questions, no commentary on the story.`,
     `Story:\n${story}`,
   ].join('\n')
 
@@ -913,19 +945,28 @@ export function splitForGlossary(text: string, langCode: string | null): string[
 
 export function buildGlossaryPrompt(opts: {
   language: string
+  /** What the meanings are written in. English when left out. */
+  native?: string
   chunk: string
   isExtract: boolean
   characterNames?: string[]
   alreadyGlossed?: string[]
 }): string {
-  const { language, chunk, isExtract, characterNames = [], alreadyGlossed = [] } = opts
+  const {
+    language,
+    native = DEFAULT_MEANING_LANGUAGE,
+    chunk,
+    isExtract,
+    characterNames = [],
+    alreadyGlossed = [],
+  } = opts
   const langCode = langCodeFor(language)
   return [
     isExtract
       ? `Below is an EXTRACT from a story in ${language}, written for a language learner who reads it by tapping words for their meanings. Build the lookup glossary for this extract. Other extracts are handled separately — cover only the words below.`
       : `Below is a finished story in ${language}, written for a language learner who reads it by tapping words for their meanings. Build the lookup glossary for it.`,
     `Text:\n${chunk}`,
-    `List EVERY distinct word that appears in the text above — content words AND function words (pronouns, prepositions, particles, connectives, numbers, everything), including character names. Use the exact surface form used in the text (keep inflected, conjugated and affixed forms as they appear; do not reduce them to dictionary form). Give each a concise English meaning matching the sense it carries in that sentence, not its most common sense in isolation.`,
+    `List EVERY distinct word that appears in the text above — content words AND function words (pronouns, prepositions, particles, connectives, numbers, everything), including character names. Use the exact surface form used in the text (keep inflected, conjugated and affixed forms as they appear; do not reduce them to dictionary form). Give each a concise ${native} meaning matching the sense it carries in that sentence, not its most common sense in isolation.`,
     langCode === 'zh'
       ? `CHINESE WORD BOUNDARIES — Segment into natural multi-character words and spoken expressions (e.g. 服务员, 不好意思, 小程序, 开小差, 扫码, 取号, 折腾, 基站, 怎么样). NEVER split a multi-character word into individual characters (do NOT list 服 and 务 separately when the text says 服务员). Include a single-character entry ONLY when that character genuinely stands alone as its own word in the sentence (e.g. 我, 的, 了, 啊, 很, 卡).`
       : '',
@@ -934,8 +975,9 @@ export function buildGlossaryPrompt(opts: {
     alreadyGlossed.length > 0
       ? `SKIP these words — the reader already has them from earlier parts of this story, and an entry for any of them is wasted: ${alreadyGlossed.join(', ')}. Every OTHER word of the text still needs one.`
       : '',
+    langCode === 'en' ? EN_GLOSS_RULE : '',
     ROMAN_RULE(language, 'every glossary entry'),
-    MEMORY_RULE(language),
+    MEMORY_RULE(language, native),
     CASUAL_FORM_RULE(language),
     FREQ_RULE(language),
   ]
@@ -983,6 +1025,7 @@ async function glossaryFor(opts: {
       callGeminiJson<{ glossary: GlossaryEntry[] }>(
         buildGlossaryPrompt({
           language: deck.language,
+          native: meaningLanguageOf(deck),
           chunk,
           isExtract: chunks.length > 1,
           characterNames: story.characterNames,
@@ -1211,14 +1254,16 @@ export async function simplifyStory(opts: {
       `Use the exact form the word takes in the text. Do not list names of people or places.${kind === 'learn' ? ' Do not list a key term the text stops to explain — the reader is meant to learn it.' : ''} Do not list words that are inside the vocabulary — a list padded with ordinary words costs the reader a rewrite they did not need.`,
       langCode === 'id'
         ? `Also list any of these, which are always too formal here whatever their frequency: beliau, tersebut, sehingga, namun, oleh karena itu, adapun, dengan demikian, seraya, sembari — and any word where a commoner synonym exists (mendadak→tiba-tiba, sunyi→sepi, menatap→melihat, gerbang→pintu, ransel→tas).`
-        : '',
+        : langCode === 'en'
+          ? `Also list any of these, which are always too bookish here whatever their frequency: whilst, thus, hence, moreover, nevertheless, upon, amidst — and any word where a commoner synonym exists (gaze→look, commence→start, purchase→buy, require→need). Do not list a contraction, or a part of a common phrasal verb.`
+          : '',
       // The audit is hunting for words above the band, and to a model that
       // knows written Indonesian best, nggak and udah look like errors.
       keepWords.length > 0
         ? `Never list any of these words, or any form of them — the reader is learning them and they are in the story on purpose: ${keepWords.join(', ')}.`
         : '',
       isCasual(register)
-        ? `The story is written in casual spoken ${deck.language} on purpose${!isScript && register === 'friend' ? ', narration included — someone is telling it out loud' : ''}. Never list a casual spoken form (${langCode === 'id' ? 'nggak, udah, aja, gimana, kok, sih, lho, dong, deh, ngomong, bilangin, pesen, nyampe, mampir, nongkrong, nitip, kabarin, seriusan, patungan and the like' : 'contractions, particles, spoken verb forms'}) — they are what the reader is here to learn.`
+        ? `The story is written in casual spoken ${deck.language} on purpose${!isScript && register === 'friend' ? ', narration included — someone is telling it out loud' : ''}. Never list a casual spoken form (${langCode === 'id' ? 'nggak, udah, aja, gimana, kok, sih, lho, dong, deh, ngomong, bilangin, pesen, nyampe, mampir, nongkrong, nitip, kabarin, seriusan, patungan and the like' : langCode === 'en' ? "contractions, gonna, wanna, gotta, dunno, kinda, phrasal verbs, anyway, no worries and the like" : 'contractions, particles, spoken verb forms'}) — they are what the reader is here to learn.`
         : '',
       `If every word is inside the vocabulary, return an empty list. That is a normal answer, not a failure.`,
       `Story:\n${story}`,
@@ -1392,6 +1437,7 @@ function casualSpec(
   const code = langCodeFor(language)
   const id = code === 'id'
   const zh = code === 'zh'
+  const en = code === 'en'
   const isScript = format === 'script'
   if (kind !== 'learn' && !isScript && register === 'friend') return friendSpec(language)
   if (kind === 'learn')
@@ -1399,13 +1445,17 @@ function casualSpec(
       ? `CASUAL SPEECH — write it the way someone would explain it out loud to a friend, not the way a textbook writes it: nggak, udah, aja, gimana, emang, kayak, banget, and the odd kok, sih or lho. Relaxed, not slangy.`
       : zh
         ? `CASUAL SPEECH — write it the way someone would explain it out loud to a friend.\n${ZH_SPOKEN_RULES.join('\n')}`
-        : `CASUAL SPEECH — write it the way someone would explain it out loud to a friend: the contractions and spoken forms native speakers really use, not textbook ${language}. Relaxed, not slangy.`
+        : en
+          ? `CASUAL SPEECH — write it the way someone would explain it out loud to a friend. Relaxed, not slangy.\n${EN_SPOKEN_RULES.join('\n')}`
+          : `CASUAL SPEECH — write it the way someone would explain it out loud to a friend: the contractions and spoken forms native speakers really use, not textbook ${language}. Relaxed, not slangy.`
   if (isScript) {
     const lines = id
       ? ID_EVERYDAY_SCRIPT_RULES
       : zh
         ? ZH_SPOKEN_RULES
-        : [
+        : en
+          ? EN_SPOKEN_RULES
+          : [
             `Every spoken line sounds the way native speakers actually talk day to day — natural contractions, dropped words, fillers, particles, and everyday small talk, never textbook phrasing.`,
           ]
     return [
@@ -1417,7 +1467,12 @@ function casualSpec(
     ? ID_CASUAL_STORY
     : zh
       ? ZH_SPOKEN_RULES
-      : [
+      : en
+        ? [
+            ...EN_SPOKEN_RULES,
+            `Narration between the dialogue stays plain and relaxed. The casual forms belong to the people talking.`,
+          ]
+        : [
           `In dialogue, people speak ${language} the way native speakers really talk day to day — the contractions, dropped words, fillers and particles of real speech, not textbook forms.`,
           `Narration between the dialogue stays plain and relaxed. The casual forms belong to the people talking.`,
         ]
@@ -1434,13 +1489,19 @@ function casualSpec(
  *  language the reader wants to follow — the way a friend tells you what
  *  happened to them, asides and all. */
 function friendSpec(language: string): string {
-  const id = langCodeFor(language) === 'id'
+  const code = langCodeFor(language)
+  const id = code === 'id'
   const lines = id
     ? [
         ...ID_CASUAL_STORY.slice(0, -1),
         `The telling uses the same spoken forms as the dialogue — nggak, udah, aja, banget, kayak, gitu, soalnya, makanya, pas, tadi, tuh — and the turns of someone telling a story: "Jadi gini…", "Terus…", "Eh, ternyata…", "Ya udah…", "Tau nggak…". Where a speaker would reach for one, not on every line.`,
       ]
-    : [
+    : code === 'en'
+      ? [
+          ...EN_SPOKEN_RULES,
+          `The telling uses the turns of someone telling a story: "So, the other day…", "Anyway…", "And guess what?", "It turns out…". Where a speaker would reach for one, not on every line.`,
+        ]
+      : [
         `Both the telling and the dialogue are ${language} the way native speakers really talk day to day — the contractions, dropped words, fillers and particles of real speech, not textbook forms.`,
       ]
   return [
@@ -1498,9 +1559,10 @@ async function planCourse(opts: {
   onMeta?: (m: CallMeta) => void
 }): Promise<string[]> {
   const { deck, topic, lengthWords, onMeta } = opts
+  const native = meaningLanguageOf(deck)
   const prompt = [
     `An adult learning ${deck.language} wants to understand this topic by reading about it in ${deck.language}: "${topic}". Plan a short series of readings, about ${lengthWords} words each.`,
-    `Return "parts": between 4 and 8 items, in English, one per reading. Each is a short title of two to five words, a colon, then one sentence: the one idea that reading explains, and the real person, place, moment or object it is told through.`,
+    `Return "parts": between 4 and 8 items, in ${native}, one per reading. Each is a short title of two to five words, a colon, then one sentence: the one idea that reading explains, and the real person, place, moment or object it is told through.`,
     `Start where someone who knows nothing about it would start, and order the parts so each needs only the ones before it. Choose the parts that make the topic make sense, not every fact about it: causes and consequences over lists of names and dates.`,
     `Only well-established history and ideas. Where experts genuinely disagree, a part can be about that disagreement.`,
   ].join('\n')
@@ -1600,6 +1662,7 @@ const EMPTY_BIBLE: StoryBible = { logline: '', cast: [], places: [], facts: [], 
  *  again. Same shape as a story's, so the reader's "Previously…" and "Who's
  *  who" work unchanged: the cast is the real people met so far. */
 function learnBiblePrompt(deck: Deck, text: string, previous?: StoryBible): string {
+  const native = meaningLanguageOf(deck)
   return [
     previous
       ? `Below is the latest part of a series in ${deck.language} that explains a real topic. Update the record of what the series has covered, so the next part builds on it without repeating it.`
@@ -1608,7 +1671,8 @@ function learnBiblePrompt(deck: Deck, text: string, previous?: StoryBible): stri
       ? `The record before this part — carry forward what still matters, add what this part explained:\n${JSON.stringify(previous)}`
       : '',
     `Return "characterNames": every personal name used in the text, spelled exactly as in the text.`,
-    `And "bible": "logline" — ONE English sentence saying what this part explained, shown to the reader as "Previously…" before the next part; "cast" — the real people named who matter to the topic, each with their role and what they were after ("secret" always empty); "places" — the places; "facts" — at most 8 key points the series has established, the ones a later part builds on; "terms" — the key terms the series has explained, each as "${deck.language} term (English)"; "openThreads" — the questions the text raised and left for later, or empty.`,
+    `And "bible": "logline" — ONE ${native} sentence saying what this part explained, shown to the reader as "Previously…" before the next part; "cast" — the real people named who matter to the topic, each with their role and what they were after ("secret" always empty); "places" — the places; "facts" — at most 8 key points the series has established, the ones a later part builds on; "terms" — the key terms the series has explained, each as "${deck.language} term (${native})"; "openThreads" — the questions the text raised and left for later, or empty.`,
+    NATIVE_RULE(native, 'every value in "bible" except names and the terms themselves'),
     `Text:\n${text}`,
   ]
     .filter(Boolean)
@@ -1801,6 +1865,7 @@ export function buildLearnBrief(opts: LearnDraftOpts): LearnBrief {
   const briefFrom = (from: typeof continueFrom) =>
     learnBrief({
       language: deck.language,
+      native: meaningLanguageOf(deck),
       band,
       lengthWords,
       topic: threadTopic || topic || '',
@@ -2000,13 +2065,14 @@ export function buildDialogueBrief(opts: {
     `REALISTIC FRICTION & TWISTS — Do NOT write a sterile, overly smooth textbook Q&A. Include realistic everyday friction that happens in real life: e.g. a persistent upsell or package pitch, rapid-fire clarifying questions, a minor hiccup/misunderstanding or paperwork snag, polite pushback or negotiation, and a practical resolution.`,
     levelGuidance,
     ...(isZh ? ZH_SPOKEN_RULES : []),
+    ...(langCode === 'en' ? EN_SPOKEN_RULES : []),
     cleanTargets.length > 0
       ? `TARGET VOCABULARY — Weave as many of these words/expressions as fit naturally across the conversation (spread them out; never force an awkward line): ${cleanTargets.join(', ')}.`
       : '',
     `Return:`,
     `- "title": a short, natural title in ${language}.`,
     `- "story": the full dialogue text formatted as specified above.`,
-    `- "characterNames": ONLY actual personal names used in the text (e.g. ${isZh ? '小王, 李医生' : 'Budi, Sari'}). NEVER include pronouns or generic role labels (such as ${isZh ? '我, 前台, 医生, 销售, 顾客' : 'Me, Receptionist, Doctor, Customer'}), because role labels are real vocabulary the learner should be able to tap.`,
+    `- "characterNames": ONLY actual personal names used in the text (e.g. ${isZh ? '小王, 李医生' : langCode === 'en' ? 'Emma, Mr Collins' : 'Budi, Sari'}). NEVER include pronouns or generic role labels (such as ${isZh ? '我, 前台, 医生, 销售, 顾客' : 'Me, Receptionist, Doctor, Customer'}), because role labels are real vocabulary the learner should be able to tap.`,
   ]
     .filter(Boolean)
     .join('\n')
@@ -2067,6 +2133,7 @@ export async function writeDialogueDraft(
  *  which a story cannot be and an explanation can. */
 function learnBrief(o: {
   language: string
+  native: string
   band: VocabBand
   lengthWords: number
   topic: string
@@ -2078,13 +2145,13 @@ function learnBrief(o: {
   wanted: string[]
   register: StoryRegister
 }): { prompt: string; ending: string } {
-  const { language, band, lengthWords, topic, outline, partIndex, previous, bible, steer, wanted, register } = o
+  const { language, native, band, lengthWords, topic, outline, partIndex, previous, bible, steer, wanted, register } = o
   const beyondPlan = outline !== undefined && partIndex >= outline.length
   const ending = learnEndingSpec(outline?.[partIndex + 1])
   const prompt = [
     `Write part ${partIndex + 1}${outline && !beyondPlan ? ` of ${outline.length}` : ''} of a short series in ${language} that explains a real topic to an adult: "${topic}". About ${lengthWords} words.`,
     outline
-      ? `The series plan, in English:\n${outline.map((p, i) => `${i + 1}. ${p}${i === partIndex ? '   ← THIS PART' : ''}`).join('\n')}`
+      ? `The series plan, in ${native}:\n${outline.map((p, i) => `${i + 1}. ${p}${i === partIndex ? '   ← THIS PART' : ''}`).join('\n')}`
       : '',
     beyondPlan
       ? `The plan is finished. This part goes one step further: the most interesting thing about the topic the series has not covered yet.`
@@ -2239,12 +2306,16 @@ export async function generateMnemonic(opts: {
   roman?: string
 }): Promise<Mnemonic> {
   const { deck, word, meaning, roman } = opts
+  const native = meaningLanguageOf(deck)
   const prompt = [
-    `Make a keyword-method mnemonic for an English speaker learning ${deck.language} who keeps forgetting the word "${word}"${roman ? ` (pronounced roughly "${roman}")` : ''}, meaning "${meaning}".`,
-    `Step 1 — "keyword": an English word or short phrase that SOUNDS like "${word}" (or like its first syllables) when said aloud. Sound is everything here: pick by ear, not by spelling, and prefer something concrete that can be pictured.`,
+    `Make a keyword-method mnemonic for ${withArticle(native)} speaker learning ${deck.language} who keeps forgetting the word "${word}"${roman ? ` (pronounced roughly "${roman}")` : ''}, meaning "${meaning}".`,
+    `Step 1 — "keyword": ${withArticle(native)} word or short phrase that SOUNDS like "${word}" (or like its first syllables) when said aloud. Sound is everything here: pick by ear, not by spelling, and prefer something concrete that can be pictured.`,
     `Step 2 — "mnemonic": ONE short sentence (at most 20 words) in which the keyword's image does the thing the word means, so vividly it is hard to forget — absurd, physical, specific. Write the sound-alike part in CAPITALS so the reader can hear it. Example for pintu / door: "PIN a note TO the door and slam it."`,
+    NATIVE_RULE(native, 'both fields'),
     `Rules: the sentence must contain the meaning plainly (the reader should get from the picture to "${meaning}" without guessing). Do not explain the technique, do not add options, do not mention ${deck.language}. Return only the two fields.`,
-  ].join('\n')
+  ]
+    .filter(Boolean)
+    .join('\n')
   const m = await callGeminiJson<Mnemonic>(prompt, MNEMONIC_SCHEMA, { label: 'mnemonic' })
   return { keyword: (m.keyword ?? '').trim(), mnemonic: (m.mnemonic ?? '').trim() }
 }
@@ -2285,24 +2356,28 @@ export async function generateFamily(opts: {
   meaning?: string
 }): Promise<{ rootMeaning: string; forms: FamilyForm[] }> {
   const { deck, root, meaning } = opts
+  const native = meaningLanguageOf(deck)
   const code = langCodeFor(deck.language)
   const id = code === 'id'
   const zh = code === 'zh'
+  const en = code === 'en'
   const prompt = zh
     ? [
         `List the most useful everyday spoken Chinese (口语) compounds and natural chunks built with the character(s) of "${root}"${meaning ? ` (${meaning})` : ''}.`,
         `Only forms in common, everyday spoken use — words or short phrases a local actually says day to day. Leave out literary, archaic, or rare words. Do not include "${root}" itself. Usually 4 to 10 items.`,
-        `For each: "word" — the Chinese compound or spoken phrase; "meaning" — a concise English meaning; "group" — doing (verb/action), state (adjective/feeling/state), thing (noun/object/concept), person (role/person), casual (colloquial 口语 expression/chunk), or other; "affix" — a concise character breakdown under 8 words (e.g. "靠(rely) + 谱(standard) = reliable"); "example" — one short, natural spoken Mandarin sentence using it; "exampleTranslation" — its English.`,
-        `Return "rootMeaning": the concise English meaning of "${root}".`,
+        `For each: "word" — the Chinese compound or spoken phrase; "meaning" — a concise ${native} meaning; "group" — doing (verb/action), state (adjective/feeling/state), thing (noun/object/concept), person (role/person), casual (colloquial 口语 expression/chunk), or other; "affix" — a concise character breakdown under 8 words (e.g. "靠(rely) + 谱(standard) = reliable"); "example" — one short, natural spoken Mandarin sentence using it; "exampleTranslation" — its ${native}.`,
+        `Return "rootMeaning": the concise ${native} meaning of "${root}".`,
       ].join('\n')
     : [
         `List the word family of the ${deck.language} root "${root}"${meaning ? ` (${meaning})` : ''} for a learner: the words built on it with prefixes, suffixes or both.`,
         `Only forms in common, everyday use — words a native speaker would actually say or write. Leave out rare, archaic or merely possible forms. Do not include the root itself. Usually 4 to 12 forms; fewer is fine.`,
         id
           ? `Include the common casual spoken forms too (e.g. megang for memegang, kepegang for terpegang), in group "casual".`
-          : `Include common casual spoken forms too, in group "casual".`,
-        `For each: "meaning" — a concise English meaning; "group" — doing (active verb), done (passive), accidental (happened without intent / able to), state (being in a state, reflexive or intransitive), thing (a noun for a thing, place, result or tool), person (a noun for a person who does it), mutual (doing it to each other or together), casual, or other; "affix" — what the affixes do, in under 8 plain English words, starting with the affix (e.g. "me-: you do it to something"); "example" — one short, natural everyday sentence using it; "exampleTranslation" — its English.`,
-        `Return "rootMeaning": the root's own concise English meaning.`,
+          : en
+            ? `Include the common phrasal verbs built on it too (e.g. give up, give back for give), with "affix" saying what the small word adds. Leave out plain inflections (-s, -ed, -ing).`
+            : `Include common casual spoken forms too, in group "casual".`,
+        `For each: "meaning" — a concise ${native} meaning; "group" — doing (active verb), done (passive), accidental (happened without intent / able to), state (being in a state, reflexive or intransitive), thing (a noun for a thing, place, result or tool), person (a noun for a person who does it), mutual (doing it to each other or together), casual, or other; "affix" — what the affixes do, in under 8 plain ${native} words, starting with the affix (${en ? `e.g. "-er: the person who does it"` : `e.g. "me-: you do it to something"`}); "example" — one short, natural everyday sentence using it; "exampleTranslation" — its ${native}.`,
+        `Return "rootMeaning": the root's own concise ${native} meaning.`,
       ].join('\n')
   const out = await callGeminiJson<{ rootMeaning: string; forms: FamilyForm[] }>(prompt, FAMILY_SCHEMA, {
     label: 'family',
@@ -2343,12 +2418,14 @@ export async function defineWord(opts: {
   sentence?: string
 }): Promise<WordDefinition> {
   const { deck, word, sentence } = opts
+  const native = meaningLanguageOf(deck)
   const prompt = [
-    `Give a concise English meaning for the ${deck.language} word "${word}", as a glossary entry for a language learner.`,
+    `Give a concise ${native} meaning for the ${deck.language} word "${word}", as a glossary entry for a language learner.`,
     sentence?.trim() ? `It appears in this sentence — define the sense used here: "${sentence.trim()}"` : '',
     `Also report whether it is a content word (noun, verb, adjective or adverb) rather than a function word.`,
+    langCodeFor(deck.language) === 'en' ? EN_GLOSS_RULE : '',
     ROMAN_RULE(deck.language, 'the word'),
-    MEMORY_RULE(deck.language),
+    MEMORY_RULE(deck.language, native),
     CASUAL_FORM_RULE(deck.language),
     FREQ_RULE(deck.language),
   ]
@@ -2407,13 +2484,15 @@ export async function defineWords(opts: {
   words: { word: string; sentence?: string }[]
 }): Promise<Map<string, WordDefinition>> {
   const { deck, words } = opts
+  const native = meaningLanguageOf(deck)
   const prompt = [
-    `Below are ${deck.language} words a learner tapped while reading. Give each a concise English meaning, as a glossary entry.`,
+    `Below are ${deck.language} words a learner tapped while reading. Give each a concise ${native} meaning, as a glossary entry.`,
     `Each word is listed with the sentence it appears in — define the sense it carries THERE, not its most common sense in isolation. Keep the word in the exact surface form given; do not reduce it to its dictionary form.`,
     `Also report, for each, whether it is a content word (noun, verb, adjective or adverb) rather than a function word. Personal names are not content words.`,
     `Return every word exactly as given, each with its meaning.`,
+    langCodeFor(deck.language) === 'en' ? EN_GLOSS_RULE : '',
     ROMAN_RULE(deck.language, 'every entry'),
-    MEMORY_RULE(deck.language),
+    MEMORY_RULE(deck.language, native),
     CASUAL_FORM_RULE(deck.language),
     FREQ_RULE(deck.language),
     `Words:`,
@@ -2498,7 +2577,7 @@ function grammarSpec(language: string, level: 1 | 2 | 3): string {
       ...ID_ALWAYS_BANNED.map((r) => `• ${r}`),
     ].join('\n')
   }
-  const generic = [
+  const generic = langCodeFor(language) === 'en' ? EN_LEVELS : [
     [
       `One clause per sentence — no relative clauses, no subordination.`,
       `Present tense only. Subject always explicit. Subject–verb–object order.`,
@@ -2572,9 +2651,10 @@ export async function writeDialogue(opts: {
   avoidThemes?: string[]
 }): Promise<Dialogue> {
   const { deck, knownWords, level, turns, coverage, topic, avoidThemes = [] } = opts
+  const native = meaningLanguageOf(deck)
   const lang = deck.language
   const prompt = [
-    `Write a short two-person dialogue in ${lang} for a language learner. The learner will be shown the ENGLISH of each line and must produce the ${lang} themselves, so the ${lang} has to be something a beginner could plausibly write.`,
+    `Write a short two-person dialogue in ${lang} for a language learner. The learner will be shown the ${native.toUpperCase()} of each line and must produce the ${lang} themselves, so the ${lang} has to be something a beginner could plausibly write.`,
     `Exactly ${turns} turns, alternating between two speakers. Give both speakers personal names that are natural and common for a native ${lang} speaker, and use the same two names throughout.`,
     topic?.trim()
       ? `Situation: "${topic.trim()}".`
@@ -2582,7 +2662,7 @@ export async function writeDialogue(opts: {
     avoidThemes.length > 0
       ? `The learner's recent dialogues were: ${avoidThemes.join('; ')}. Pick a clearly different situation.`
       : '',
-    `SCENE — return "scene": ONE short English line giving the place and who is talking (e.g. "At a food stall — Budi is ordering lunch from Sari"). It is shown to the learner untranslated. Without it, individual lines have too many valid renderings.`,
+    `SCENE — return "scene": ONE short ${native} line giving the place and who is talking (e.g. "At a food stall — Budi is ordering lunch from Sari"). It is shown to the learner untranslated. Without it, individual lines have too many valid renderings.`,
     grammarSpec(lang, level),
     registerSpec(lang, level),
     `VOCABULARY — the point of the whole exercise, and the constraint most easily broken. EVERY content word (noun, verb, adjective, adverb) must come from the learner's word bank below. If a line cannot be said with the bank, change what the character says — never reach outside it for a better word.`,
@@ -2590,9 +2670,12 @@ export async function writeDialogue(opts: {
     `The ONLY words allowed from outside the bank are function words: pronouns, prepositions, articles, question words, numbers, demonstratives, greetings, and common connectives. Every other word in the dialogue must appear in the bank above.`,
     `Before returning, re-read every line and replace any content word that is not in the bank.`,
     `COVERAGE — the dialogue must use at least ${coverage} DIFFERENT words from that bank. Spread them out; don't cram them into one turn.`,
-    `ENGLISH — return "english" for every turn: natural, idiomatic English of what the speaker says, the kind a person would actually write. Do not word-for-word calque the ${lang}, and do not include the ${lang} in it.`,
-    `DISAMBIGUATION — where English genuinely underdetermines the ${lang}, append a short square-bracket note to the English word, and nowhere else. Use exactly this style: "you [one person, casual]", "you [polite]", "you [all of you]", "we [you and me]", "we [not you]". Add a note only when the choice is truly undecidable from the English; never annotate anything else.`,
-    `Return "title": a short English title for the scene.`,
+    `${native.toUpperCase()} — return "english" for every turn: natural, idiomatic ${native} of what the speaker says, the kind a person would actually write. Do not word-for-word calque the ${lang}, and do not include the ${lang} in it.`,
+    `DISAMBIGUATION — where ${native} genuinely underdetermines the ${lang}, append a short square-bracket note to the ${native} word, and nowhere else. Use exactly this style: "you [one person, casual]", "you [polite]", "you [all of you]", "we [you and me]", "we [not you]". Add a note only when the choice is truly undecidable from the ${native}; never annotate anything else.`,
+    `Return "title": a short ${native} title for the scene.`,
+    isEnglish(native)
+      ? ''
+      : `The field name "english" is fixed: fill it with ${native}, and write the square-bracket notes in ${native} too. Only "target" is in ${lang}.`,
   ]
     .filter(Boolean)
     .join('\n')
@@ -2630,6 +2713,11 @@ const ALIGN_SCHEMA = {
   required: ['turns'],
 }
 
+/** How a line's prompt side is labelled for the aligner and the grader. */
+function lineTag(native: string): string {
+  return isEnglish(native) ? 'EN' : native.toUpperCase()
+}
+
 /** Align each English line to the target line word by word, so tapping an
  *  English word can reveal the target word behind it. Split from the writing
  *  call for the same reason the story glossary is: annotating a finished text
@@ -2639,20 +2727,21 @@ export async function alignDialogue(opts: {
   dialogue: Dialogue
 }): Promise<{ index: number; hints: { en: string; target: string; root: string }[] }[]> {
   const { deck, dialogue } = opts
+  const native = meaningLanguageOf(deck)
   const lang = deck.language
   const lines = dialogue.turns
-    .map((t, i) => `${i}. EN: ${t.english}\n   ${lang.toUpperCase()}: ${t.target}`)
+    .map((t, i) => `${i}. ${lineTag(native)}: ${t.english}\n   ${lang.toUpperCase()}: ${t.target}`)
     .join('\n')
   const prompt = [
-    `Below are pairs of lines: an English sentence and its ${lang} rendering. Align them word by word, so a learner stuck on an English word can be shown the ${lang} word that carries it.`,
+    `Below are pairs of lines: ${withArticle(native)} sentence and its ${lang} rendering. Align them word by word, so a learner stuck on ${withArticle(native)} word can be shown the ${lang} word that carries it.`,
     lines,
-    `For each turn, return its "index" and a "hints" array. Each hint is: "en" — the English word or short phrase, copied EXACTLY as it appears in that English line, including its capitalisation; "target" — the ${lang} word or words that render it, copied exactly from the ${lang} line; "root" — the dictionary form "target" is built on.`,
+    `For each turn, return its "index" and a "hints" array. Each hint is: "en" — the ${native} word or short phrase, copied EXACTLY as it appears in that ${native} line, including its capitalisation; "target" — the ${lang} word or words that render it, copied exactly from the ${lang} line; "root" — the dictionary form "target" is built on.`,
     langCodeFor(lang) === 'id'
       ? `ROOT — strip every Indonesian affix to reach the base word a dictionary would list: membeli → beli, mengambil → ambil, berangkat → angkat, kedinginan → dingin, rumahnya → rumah, dimakan → makan. A word with no affix is its own root.`
       : `ROOT — the dictionary/citation form of the target word. A word already in that form is its own root.`,
-    `Cover every content word (noun, verb, adjective, adverb) and every pronoun in the English line. Skip English function words that have no counterpart in the ${lang} ("the", "a", "do" in questions, "is" before an adjective).`,
-    `"en" must be a run of consecutive words that really occurs in that English line — never invent or reorder. If a square-bracket note follows a word ("we [you and me]"), the "en" is the word alone, without the bracket.`,
-    `Where several English words map to one ${lang} word, or one English word to several, make that a single hint pairing the whole spans.`,
+    `Cover every content word (noun, verb, adjective, adverb) and every pronoun in the ${native} line. Skip ${native} function words that have no counterpart in the ${lang}${isEnglish(native) ? ` ("the", "a", "do" in questions, "is" before an adjective)` : ''}.`,
+    `"en" must be a run of consecutive words that really occurs in that ${native} line — never invent or reorder. If a square-bracket note follows a word ("we [you and me]"), the "en" is the word alone, without the bracket.`,
+    `Where several ${native} words map to one ${lang} word, or one ${native} word to several, make that a single hint pairing the whole spans.`,
   ].join('\n')
 
   const parsed = await callGeminiJson<{
@@ -2688,6 +2777,7 @@ const GRADE_SCHEMA = {
  *  untrustworthy — and the paired list of real errors is where the useful
  *  feedback actually comes from. */
 function acceptanceSpec(language: string): string {
+  if (langCodeFor(language) === 'en') return EN_ACCEPTANCE
   if (langCodeFor(language) !== 'id') {
     return `Accept any register or phrasing a native speaker would use for the same meaning. Only mark an answer wrong when the MEANING differs from the prompt.`
   }
@@ -2732,11 +2822,12 @@ export async function gradeTranslation(opts: {
   pattern?: string
 }> {
   const { deck, scene, level, lines } = opts
+  const native = meaningLanguageOf(deck)
   const lang = deck.language
   const body = lines
     .map((l, i) =>
       [
-        `${i}. ${l.speaker} — EN: ${l.english}`,
+        `${i}. ${l.speaker} — ${lineTag(native)}: ${l.english}`,
         `   REFERENCE: ${l.reference}`,
         `   LEARNER WROTE: ${l.answer.trim() || '(nothing)'}`,
         l.shown ? `   (the learner was shown the reference for this line)` : '',
@@ -2748,17 +2839,20 @@ export async function gradeTranslation(opts: {
     .join('\n')
 
   const prompt = [
-    `A learner of ${lang} translated an English dialogue into ${lang}, line by line. Grade it.`,
+    `A learner of ${lang} translated ${withArticle(native)} dialogue into ${lang}, line by line. Grade it.`,
     `Scene: ${scene}`,
     body,
     `GRADE MEANING, NOT WORDING. The REFERENCE line is one acceptable answer among many — it is not the only correct rendering, and an answer that differs from it while carrying the same meaning is fully correct.`,
     acceptanceSpec(lang),
     `The dialogue was written to grammar level ${level} of 3, but do not penalise a learner for using a construction ABOVE that level correctly.`,
-    `For each line return: its "index", a "verdict" of "right" (the meaning lands), "close" (meaning lands, but something is off — a wrong tense marker, an awkward word choice, a small grammar slip) or "missed" (the meaning changed, or nothing usable was written), and a "note" of one short sentence in plain English saying what happened. Point at the specific word that caused it. For "close" and "missed", also return "corrected": the learner's own line repaired, staying as close to what they wrote as possible rather than swapping in the reference.`,
+    `For each line return: its "index", a "verdict" of "right" (the meaning lands), "close" (meaning lands, but something is off — a wrong tense marker, an awkward word choice, a small grammar slip) or "missed" (the meaning changed, or nothing usable was written), and a "note" of one short sentence in plain ${native} saying what happened. Point at the specific word that caused it. For "close" and "missed", also return "corrected": the learner's own line repaired, staying as close to what they wrote as possible rather than swapping in the reference.`,
     `Where the learner wrote nothing, verdict "missed" and note that it was skipped. Where they were shown the reference, grade what they wrote anyway but say the line was revealed.`,
     `"overall": two or three sentences addressed to the learner, in a warm, plain voice — what they did well and the one habit costing them most. No scores, no percentages, no bullet lists.`,
-    `"pattern": the single grammar or vocabulary habit worth drilling next, in one short phrase (e.g. "using tidak where the negated word is a noun"). Omit it if there is no clear pattern.`,
-  ].join('\n')
+    `"pattern": the single grammar or vocabulary habit worth drilling next, in one short phrase (e.g. ${langCodeFor(lang) === 'en' ? `"the -s after he, she and it"` : `"using tidak where the negated word is a noun"`}). Omit it if there is no clear pattern.`,
+    NATIVE_RULE(native, `every "note", "overall" and "pattern" (quoting ${lang} words as they are)`),
+  ]
+    .filter(Boolean)
+    .join('\n')
 
   return callGeminiJson(prompt, GRADE_SCHEMA)
 }
@@ -2780,21 +2874,25 @@ export async function explainSentence(opts: {
   context?: string
 }): Promise<{ translation: string; nuance: string }> {
   const { deck, sentence, context } = opts
+  const native = meaningLanguageOf(deck)
   const code = langCodeFor(deck.language)
   const isId = code === 'id'
   const isZh = code === 'zh'
+  const isEn = code === 'en'
   const nuanceHint = isId
     ? 'e.g. spoken particles like kok, sih, lho, dong, deh, padahal, aja; politeness/register; implied emotion; or affix nuance'
     : isZh
       ? 'e.g. spoken particles like 嘛, 呗, 呢, 吧, 啊, 倒, 居然; tone/politeness/pushback; or colloquial 口语 phrasing'
-      : 'particles, register, idioms, or phrasing nuance'
+      : isEn
+        ? 'e.g. a phrasal verb or idiom and what it means as a whole; a tense choice; tone, politeness or understatement'
+        : 'particles, register, idioms, or phrasing nuance'
   const prompt = [
     `A learner reading a ${deck.language} story tapped a word in this sentence and wants the sentence translated and explained.`,
     context?.trim() ? `Surrounding context:\n${context.trim()}` : '',
     `Target sentence:\n"${sentence.trim()}"`,
     `Return:`,
-    `- "translation": natural, idiomatic English translation of the exact target sentence (use the surrounding context only to resolve pronouns and tone).`,
-    `- "nuance": 1–2 concise plain-English sentences explaining what gives this sentence its real flavor or subtext (${nuanceHint}). Return an empty string "" if the sentence is completely literal and straightforward.`,
+    `- "translation": natural, idiomatic ${native} translation of the exact target sentence (use the surrounding context only to resolve pronouns and tone).`,
+    `- "nuance": 1–2 concise plain-${native} sentences explaining what gives this sentence its real flavor or subtext (${nuanceHint}). Return an empty string "" if the sentence is completely literal and straightforward.`,
   ]
     .filter(Boolean)
     .join('\n')
@@ -2865,11 +2963,13 @@ const DEFINE_ZH_CHARS_SCHEMA = {
 /** Look up single-character breakdowns (pinyin, core meaning, radical/structure
  *  components, and everyday spoken compounds) for Chinese characters in one fast call. */
 export async function defineZhCharacters(opts: {
+  deck: Deck
   word: string
   chars: string[]
   sentence?: string
 }): Promise<Map<string, ZhCharInfo>> {
-  const { word, chars, sentence } = opts
+  const { deck, word, chars, sentence } = opts
+  const native = meaningLanguageOf(deck)
   const uniqueChars = [...new Set(chars.map((c) => c.trim()).filter(Boolean))]
   if (uniqueChars.length === 0) return new Map()
   const prompt = [
@@ -2879,8 +2979,11 @@ export async function defineZhCharacters(opts: {
     `- "pinyin": tone-marked pinyin (start with its reading in "${word}" when applicable; add one other super common reading in parentheses only if widely used, e.g. "fā (fà: hair)").`,
     `- "meaning": concise core meanings of this character on its own (3–8 words, semicolon-separated).`,
     `- "components": short structural/radical cue explaining why it looks/means what it does (e.g. "火 (fire) + 火 (fire) → double heat, inflammation").`,
-    `- "compounds": 3–4 super common everyday spoken (口语) words containing this character, each with "word", "pinyin", and concise English "meaning".`,
-  ].join('\n')
+    `- "compounds": 3–4 super common everyday spoken (口语) words containing this character, each with "word", "pinyin", and concise ${native} "meaning".`,
+    NATIVE_RULE(native, 'every "meaning" and "components"'),
+  ]
+    .filter(Boolean)
+    .join('\n')
 
   const parsed = await callGeminiJson<{ characters: ZhCharInfo[] }>(prompt, DEFINE_ZH_CHARS_SCHEMA, {
     tier: 'fast',

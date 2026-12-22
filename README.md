@@ -6,7 +6,8 @@ Flashy is a flashcard app with an AI story writer built in. You collect words
 in a deck, and Flashy writes stories, dialogues or topic explainers using the
 words you are learning, at the level you choose. Tap any word while reading to
 see its meaning, add it to your deck, favorite it, or mark it as known. It has
-extra support built in for Indonesian (root/affix families and frequency lists)
+extra support built in for English (contractions, irregular forms and phrasal
+verbs), Indonesian (root/affix families and frequency lists)
 and Chinese (pinyin, tone marks, character breakdowns and frequency rankings),
 and works with any language Gemini can write.
 
@@ -18,6 +19,10 @@ device** — there is no account and no database on a server.
 - **Decks and flashcards** with spaced repetition (it schedules each word for
   review just before you would forget it), plus an AI that suggests new words,
   examples and emoji.
+- **Meanings in your own language**: each deck has a language to learn and a
+  language its meanings, translations and notes are written in — English
+  explained in French, for example. Set both when you create the deck, or later
+  with *Edit deck*. The app's own menus are in English.
 - **Stories, dialogues and Paste mode**: generate multi-chapter stories,
   everyday spoken scripts, or *Learn* series on real topics from your word
   bank, choosing length, difficulty and *Standard* or *Casual* speech — or

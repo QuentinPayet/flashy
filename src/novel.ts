@@ -1,4 +1,5 @@
 import {
+  NATIVE_RULE,
   CHUNK_BUDGET_MS,
   CHUNK_TRIES,
   MAX_EXTENSIONS,
@@ -33,6 +34,8 @@ import type {
   StoryFormat,
   StoryRegister,
 } from './db'
+import { EN_STORY_TEXTURE } from './englishRules'
+import { DEFAULT_MEANING_LANGUAGE, meaningLanguageOf, withArticle } from './meaningLanguage'
 import { langCodeFor } from './speech'
 import { countWords } from './text'
 
@@ -450,7 +453,9 @@ function architectRules(opts: {
       ? isScript
         ? `INDONESIAN CULTURAL TEXTURE — Ground the series in real, chatty Indonesian daily settings (e.g., warung kopi, kos, Grab/ojol rides, minimarket/pasar, office pantry, family meals, nongkrong, splitting bills) in a specific city (Jakarta, Yogyakarta, Surabaya, Bandung, Bali, Makassar) with lived social texture (sungkan, basa-basi, practical everyday talk).`
         : `INDONESIAN CULTURAL TEXTURE — Ground the story in a real, specific Indonesian city or region (e.g., Jakarta, Yogyakarta, Surabaya, Bandung, Bali, Makassar) with lived social texture (sungkan, basa-basi, warung/warkop/kos/commuter/family dynamics) rather than a generic placeless setting.`
-      : '',
+      : langCodeFor(language) === 'en'
+        ? EN_STORY_TEXTURE
+        : '',
     isId
       ? `INDONESIAN VOICE PROFILES — Because dialogue is in Indonesian (book register: ${effectiveReg}), give EVERY character a genuinely distinct "voice" profile specifying their pronouns (aku/kamu, saya/Anda, gue/lo if young Jakarta friends), address terms (Pak, Bu, Mas, Mbak, Kak, Dek), and speech habits (e.g., polite and indirect vs. blunt, teasing, or clipped with kok/sih/lho) consistent with the "${effectiveReg}" register.`
       : `VOICE PROFILES — Give EVERY character a distinct "voice" profile (formality, warmth, pacing, characteristic verbal habits) consistent with the "${effectiveReg}" register.`,
@@ -494,7 +499,7 @@ export function buildArchitectPrompt(opts: {
     isScript
       ? `You are a showrunner architecting a ${totalChapters === 1 ? 'short spoken-dialogue script' : `${totalChapters}-episode everyday drama/sitcom script`} (pure spoken conversation, zero prose narration) to be written in ${deck.language} for an adult language learner.`
       : `You are a novelist architecting a ${totalChapters === 1 ? 'short story' : `${totalChapters}-chapter novel`} to be written in ${deck.language} for an adult reader.`,
-    `Do all planning in English (except character names and target-language voice hints), with zero vocabulary restrictions — worry only about dramatic logic, psychology, pacing, and truth.`,
+    `Do all planning in ${meaningLanguageOf(deck)} (except character names and target-language voice hints), with zero vocabulary restrictions — worry only about dramatic logic, psychology, pacing, and truth.`,
     topic?.trim()
       ? `Reader's premise / topic: "${topic.trim()}". Honor what they asked for.`
       : isScript
@@ -560,7 +565,10 @@ export async function reviseNovelBlueprint(opts: {
       format,
     }),
     `Keep "chapters" at exactly ${blueprint.totalChapters} items numbered 1..${blueprint.totalChapters}. Keep "blurb" and every "publicBio" strictly spoiler-free.`,
-  ].join('\n')
+    NATIVE_RULE(meaningLanguageOf(deck), 'every descriptive field, as the current blueprint is'),
+  ]
+    .filter(Boolean)
+    .join('\n')
 
   const raw = await callGeminiJson<RawBlueprint>(prompt, BLUEPRINT_SCHEMA, {
     tier: 'plan',
@@ -660,8 +668,11 @@ export function buildDirectorPrompt(opts: {
   previousChapter?: { title: string; story: string }
   ledger?: NovelLedger
   nudge?: string
+  /** What the plan is written in: the deck's meaning language, since parts of
+   *  it are shown to the reader. English when left out. */
+  native?: string
 }): { prompt: string; planned: NovelChapterPlan } {
-  const { blueprint, chapterNumber, lengthWords, register, previousChapter, ledger, nudge } = opts
+  const { blueprint, chapterNumber, lengthWords, register, previousChapter, ledger, nudge, native = DEFAULT_MEANING_LANGUAGE } = opts
   const format: StoryFormat = blueprint.format ?? 'prose'
   const isScript = format === 'script'
   const effectiveReg: StoryRegister = isScript && register === 'friend' ? 'casual' : register
@@ -692,8 +703,8 @@ export function buildDirectorPrompt(opts: {
   const prompt = [
     `You are the Chapter Director for Chapter ${chapterNumber} of ${blueprint.totalChapters} of "${blueprint.bookTitle}".`,
     isScript
-      ? `Work in English. Design a concrete, conversational scene-by-scene plan that the scriptwriter will render purely as spoken dialogue in ~${lengthWords} target-language words.`
-      : `Work in English. Design a concrete, psychologically truthful scene-by-scene plan that the prose writer will render in ${lengthWords} target-language words.`,
+      ? `Work in ${native}. Design a concrete, conversational scene-by-scene plan that the scriptwriter will render purely as spoken dialogue in ~${lengthWords} target-language words.`
+      : `Work in ${native}. Design a concrete, psychologically truthful scene-by-scene plan that the prose writer will render in ${lengthWords} target-language words.`,
     isScript
       ? `CANON:\nFormat: Pure spoken script (zero prose narration)\nSetting: ${blueprint.setting}\nTone & scale ceiling: ${blueprint.tone}\nCentral question: ${blueprint.centralQuestion}\nEnding destination: ${blueprint.endingDestination}`
       : `CANON:\nSetting: ${blueprint.setting}\nTone & scale ceiling: ${blueprint.tone}\nCentral question: ${blueprint.centralQuestion}\nEnding destination: ${blueprint.endingDestination}\nPOV: ${blueprint.pov === 'first' ? `First-person (${blueprint.narratorName})` : 'Close third-person'}${effectiveReg === 'friend' ? ' — told aloud by the narrator to a friend' : ''}`,
@@ -772,6 +783,9 @@ export async function directChapter(opts: {
   previousChapter?: { title: string; story: string }
   ledger?: NovelLedger
   nudge?: string
+  /** What the plan is written in: the deck's meaning language, since parts of
+   *  it are shown to the reader. English when left out. */
+  native?: string
   onMeta?: (m: CallMeta) => void
 }): Promise<{ scenePlan: ScenePlan; updatedFutureChapters: NovelChapterPlan[] }> {
   const { blueprint, chapterNumber, onMeta } = opts
@@ -872,7 +886,7 @@ export function buildNovelProsePrompt(opts: {
         isId
           ? `- Let authentic Indonesian basa-basi, sungkan, and everyday texture (e.g. ordering at a warung, paying with QRIS/cash, texting/calling, teasing) flow naturally through what people say.`
           : '',
-        `- Keep the closing line natural and idiomatic in ${deck.language} — never a stiff word-for-word translation of an English summary.`,
+        `- Keep the closing line natural and idiomatic in ${deck.language} — never a stiff word-for-word translation of ${withArticle(meaningLanguageOf(deck))} summary.`,
       ]
     : [
         `PROSE CRAFT:`,
@@ -885,7 +899,7 @@ export function buildNovelProsePrompt(opts: {
         isId
           ? `- Where a scene naturally involves texting or a note, short authentic Indonesian chat/WhatsApp messages inside quotes or brief lines are welcome (without turning the chapter into a chat log). Let regional politeness, indirectness (sungkan/basa-basi), and everyday Indonesian texture color the scenes naturally.`
           : '',
-        `- Keep the closing line natural and idiomatic in ${deck.language} — never a stiff word-for-word translation of an English summary.`,
+        `- Keep the closing line natural and idiomatic in ${deck.language} — never a stiff word-for-word translation of ${withArticle(meaningLanguageOf(deck))} summary.`,
         `- Separate paragraphs with a blank line.`,
       ]
 
@@ -915,7 +929,7 @@ export function buildNovelProsePrompt(opts: {
           .map((s) => `- [${s.action}] ${s.how}`)
           .join('\n')}`
       : '',
-    `CLOSING BEAT (write this closing ${isScript ? 'spoken line' : 'moment'} in natural ${deck.language} — NEVER copy the English phrasing below): "${scenePlan.endingImageOrBeat}". No moral, no summary, and do NOT invent an unrequested cliffhanger or extra twist.`,
+    `CLOSING BEAT (write this closing ${isScript ? 'spoken line' : 'moment'} in natural ${deck.language} — NEVER copy the ${meaningLanguageOf(deck)} phrasing below): "${scenePlan.endingImageOrBeat}". No moral, no summary, and do NOT invent an unrequested cliffhanger or extra twist.`,
     levelSpec(deck.language, band, 'story', effectiveReg, format),
     craftRules.filter(Boolean).join('\n'),
     optionalWords.length > 0
@@ -1059,11 +1073,12 @@ export async function updateNovelLedger(opts: {
     `WRITTEN CHAPTER TEXT:\n${chapterText}`,
     `Return:`,
     `- "characterNames": ONLY actual personal names appearing in the chapter text (e.g., Tari, Bima, Pak Budi), spelled exactly as written. NEVER include generic role labels (such as Kasir, Driver, Penjual, Pelayan, Ibu Kos, Receptionist, or 前台), because role labels are real vocabulary the learner should be able to tap.`,
-    `- "chapterSummary": ONE or TWO crisp English sentences stating only concrete events and revelations that occurred in this chapter (used as the Chapter ${chapterNumber} chronicle entry and "Previously…" recap).`,
+    `- "chapterSummary": ONE or TWO crisp ${meaningLanguageOf(deck)} sentences stating only concrete events and revelations that occurred in this chapter (used as the Chapter ${chapterNumber} chronicle entry and "Previously…" recap).`,
     `- "characters": current state of every major cast member AFTER this chapter ends — their "situation", "emotionalState", what facts they genuinely "knows", what false or incomplete things they "believesOrAssumes", and what they are "hiding" from others. Be rigorously accurate about who actually witnessed or heard what!`,
     `- "relationships": how key pairs stand right now and how this chapter shifted them.`,
     `- "setupStatus": current status ('unplanted' | 'planted' | 'paid_off') for every planned setup id.`,
     `- "openQuestions": unresolved story questions still active after this chapter.`,
+    NATIVE_RULE(meaningLanguageOf(deck), 'every descriptive value (names stay as they are)'),
   ]
     .filter(Boolean)
     .join('\n')
@@ -1168,6 +1183,7 @@ export async function generateNovelChapter(
         previousChapter,
         ledger: previousLedger,
         nudge,
+        native: meaningLanguageOf(deck),
         onMeta,
       }),
     (d) => `${d.scenePlan.scenes.length} scenes · ${d.scenePlan.role}`,

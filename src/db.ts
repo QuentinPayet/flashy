@@ -5,6 +5,9 @@ export interface Deck {
   id: number
   name: string
   language: string
+  /** The language meanings, translations and notes are written in. Absent
+   *  means English (see `meaningLanguage.ts`). Plain, not indexed. */
+  meaningLanguage?: string
   createdAt: number
 }
 

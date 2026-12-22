@@ -68,6 +68,13 @@ const LANG_CODES: Record<string, string> = {
   filipino: 'fil',
   swahili: 'sw',
   english: 'en',
+  anglais: 'en',
+  inglés: 'en',
+  ingles: 'en',
+  inglês: 'en',
+  inglese: 'en',
+  englisch: 'en',
+  inggris: 'en',
 }
 
 export function langCodeFor(language: string): string | null {

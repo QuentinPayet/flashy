@@ -16,6 +16,8 @@
  *  "kerja" (work) "pekerja" (worker) — and collapsing those told the reader
  *  they already knew vocabulary they had never met. */
 
+import { englishBases, englishFamilyStems } from './englishLemma'
+
 // Clitics only: particles first, then the possessive pronouns.
 const ID_PARTICLES = ['lah', 'kah', 'tah', 'pun']
 const ID_POSSESSIVES = ['ku', 'mu', 'nya']
@@ -139,6 +141,7 @@ function idStripPrefixes(word: string): Set<string> {
  *  languages without rules here, just the word (lowercased). */
 export function rootCandidates(word: string, langCode: string | null): string[] {
   const w = word.toLowerCase()
+  if (langCode === 'en') return [w, ...englishBases(w)]
   if (langCode !== 'id') return [w]
 
   const out = new Set<string>([w])
@@ -190,6 +193,7 @@ const ID_FAMILY_PREFIX_RULES: { prefix: string; restore: string[] }[] = [
  *  answer "which words in the bank are built on this root?", where the
  *  caller names the root and asks who reaches it. */
 export function familyStems(word: string, langCode: string | null): Set<string> {
+  if (langCode === 'en') return englishFamilyStems(word)
   const out = new Set(rootCandidates(word, langCode))
   if (langCode !== 'id') return out
   // Two passes, so a word wearing both a derivational prefix and a suffix
