@@ -27,6 +27,11 @@ device** — there is no account and no database on a server.
   shows roots, word families, character breakdowns and frequency ranks, and
   press-and-drag triage bubbles let you quickly add, favorite or mark words as
   known. Stories can be read aloud, with a one-handed pop-up mode on phones.
+- **Scan** (Chinese decks): point the camera at a sign or menu, freeze it, and
+  tap any word for its pinyin and meaning. New words are outlined in the same
+  colours as in stories and go into the deck in one tap. It all runs on the
+  phone: pictures are never saved or sent, and after a one-time download of
+  about 40 MB it works offline.
 - **Favorites, Listen and Translate**: star words to review in dedicated
   Favorites sessions, hear your words read aloud, or translate short English
   dialogues into your language with hints and grading.

@@ -28,6 +28,8 @@ interface Props {
   onTranslate: () => void
   /** Open the common-words page. */
   onCommon: () => void
+  /** Open the camera scanner (Chinese decks). */
+  onScan: () => void
   onDeleted: () => void
 }
 
@@ -59,6 +61,7 @@ export function DeckView({
   onListen,
   onTranslate,
   onCommon,
+  onScan,
   onDeleted,
 }: Props) {
   const [search, setSearch] = useState('')
@@ -325,6 +328,11 @@ export function DeckView({
         <button className="btn" onClick={onListen} disabled={cards.length === 0}>
           <Icon name="volume" /> Listen
         </button>
+        {langCode === 'zh' && (
+          <button className="btn" onClick={onScan} title="Read signs and menus with the camera">
+            <Icon name="camera" /> Scan
+          </button>
+        )}
         {langCode === 'id' && (
           <button
             className="btn"

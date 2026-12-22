@@ -17,11 +17,16 @@ export default defineConfig({
   define: { __BUILD__: JSON.stringify(BUILD_INFO) },
   // Respect PORT when the harness assigns one; fall back to Vite's default.
   server: process.env.PORT ? { port: Number(process.env.PORT), strictPort: true } : undefined,
+  // The scanner's worker is a module that loads its engine as a module too.
+  worker: { format: 'es' },
   plugins: [
     react(),
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['icon.svg'],
+      // .mjs is the scanner's engine loader. Its large files (public/scan) stay
+      // out: they download the first time Scan is used, see src/scan/files.ts.
+      workbox: { globPatterns: ['**/*.{js,mjs,css,html}'] },
       manifest: {
         name: 'Flashy',
         short_name: 'Flashy',

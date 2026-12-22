@@ -20,7 +20,7 @@ function remember(authed: boolean) {
   }
 }
 
-function wasAuthed(): boolean {
+export function wasAuthed(): boolean {
   try {
     return localStorage.getItem(AUTHED_KEY) === '1'
   } catch {
@@ -42,9 +42,12 @@ export async function checkAuth(): Promise<boolean> {
     return true
   }
   // 404: the functions aren't served (plain `vite`), so there's no gate.
-  // Anything else (401) means they are, and the user has to sign in.
-  if (res.status !== 404) remember(false)
-  return import.meta.env.DEV && res.status === 404
+  if (res.status === 404) return import.meta.env.DEV
+  // Only a 401 is the server refusing this device. Anything else is the server
+  // or the network in between having trouble, which is no reason to sign out.
+  if (res.status !== 401) return wasAuthed()
+  remember(false)
+  return false
 }
 
 export async function login(password: string): Promise<{ ok: boolean; error?: string }> {

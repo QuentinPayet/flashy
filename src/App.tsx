@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { updateAppBadge } from './badge'
-import { checkAuth } from './auth'
+import { checkAuth, wasAuthed } from './auth'
 import { liveQuery } from 'dexie'
 import { db, recordDailySnapshot, type StoryKind } from './db'
 import { useSettings } from './useSettings'
@@ -17,6 +17,7 @@ import { ListenPage } from './components/ListenPage'
 import { TranslatePage } from './components/TranslatePage'
 import { CommonWordsPage } from './components/CommonWordsPage'
 import { FavoritesPage } from './components/FavoritesPage'
+import { ScanPage } from './components/ScanPage'
 import { Login } from './components/Login'
 
 export type Route =
@@ -31,6 +32,7 @@ export type Route =
   | { name: 'listen'; deckId: number }
   | { name: 'translate'; deckId: number; sessionId?: number }
   | { name: 'common'; deckId: number }
+  | { name: 'scan'; deckId: number }
   | { name: 'drill' }
   | { name: 'fav-flip' }
   | { name: 'fav-listen'; deckId: number }
@@ -104,6 +106,8 @@ function routeToHash(r: Route): string {
       return `#/deck/${r.deckId}/translate${r.sessionId != null ? `/${r.sessionId}` : ''}`
     case 'common':
       return `#/deck/${r.deckId}/common`
+    case 'scan':
+      return `#/deck/${r.deckId}/scan`
   }
 }
 
@@ -121,7 +125,7 @@ function hashToRoute(hash: string): Route | null {
   if (path === 'favorites-flip') return { name: 'fav-flip' }
   const fl = path.match(/^favorites-listen\/(\d+)$/)
   if (fl) return { name: 'fav-listen', deckId: Number(fl[1]) }
-  const m = path.match(/^deck\/(\d+)(?:\/(review|flip|story|listen|translate|common)(?:\/(\d+))?)?$/)
+  const m = path.match(/^deck\/(\d+)(?:\/(review|flip|story|listen|translate|common|scan)(?:\/(\d+))?)?$/)
   if (m) {
     const deckId = Number(m[1])
     switch (m[2]) {
@@ -137,6 +141,8 @@ function hashToRoute(hash: string): Route | null {
         return { name: 'translate', deckId, sessionId: m[3] ? Number(m[3]) : undefined }
       case 'common':
         return { name: 'common', deckId }
+      case 'scan':
+        return { name: 'scan', deckId }
       default:
         return { name: 'deck', deckId }
     }
@@ -187,9 +193,12 @@ export default function App() {
   } | null>(null)
   const [drillIds, setDrillIds] = useState<number[]>(loadDrillIds)
   const [drillMeta, setDrillMeta] = useState<DrillMeta>(loadDrillMeta)
-  const [authed, setAuthed] = useState<boolean | null>(null)
+  const [authed, setAuthed] = useState<boolean | null>(() => wasAuthed() || null)
   const settings = useSettings()
 
+  // A device that has signed in before opens straight away and is checked in
+  // the background: on a network that blocks the server, waiting for the
+  // answer meant a blank screen. A real refusal still brings up the login.
   useEffect(() => {
     checkAuth().then(setAuthed)
     // Ask the browser not to evict the database. Everything — decks, review
@@ -282,6 +291,17 @@ export default function App() {
   if (authed === null) return null
   if (!authed) return <Login onSuccess={() => setAuthed(true)} />
 
+  // Fills the whole screen, so it stands outside the shell and its header.
+  if (route.name === 'scan') {
+    return (
+      <ScanPage
+        key={route.deckId}
+        deckId={route.deckId}
+        onExit={() => setRoute({ name: 'deck', deckId: route.deckId })}
+      />
+    )
+  }
+
   const navLink = (name: 'decks' | 'favorites' | 'dashboard' | 'options', label: string) => (
     <button
       className={`nav-link${route.name === name ? ' active' : ''}`}
@@ -367,6 +387,7 @@ export default function App() {
               setStoryDraft({ deckId, kind: 'paste' })
               setRoute({ name: 'story', deckId })
             }}
+            onScan={(deckId) => setRoute({ name: 'scan', deckId })}
             onFavorites={(lang) => setRoute({ name: 'favorites', lang })}
             onDashboard={() => setRoute({ name: 'dashboard' })}
           />
@@ -472,6 +493,7 @@ export default function App() {
             onListen={() => setRoute({ name: 'listen', deckId: route.deckId })}
             onTranslate={() => setRoute({ name: 'translate', deckId: route.deckId })}
             onCommon={() => setRoute({ name: 'common', deckId: route.deckId })}
+            onScan={() => setRoute({ name: 'scan', deckId: route.deckId })}
             onDeleted={() => setRoute({ name: 'decks' })}
           />
         </div>

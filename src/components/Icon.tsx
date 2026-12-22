@@ -21,6 +21,8 @@ export type IconName =
   | 'sliders'
   | 'star'
   | 'starFilled'
+  | 'camera'
+  | 'torch'
 
 /** Paths are drawn on a 24×24 grid, stroked (not filled) unless noted. */
 const PATHS: Record<IconName, React.ReactNode> = {
@@ -85,6 +87,13 @@ const PATHS: Record<IconName, React.ReactNode> = {
       <path d="M12 7.25V12l3 1.9" />
     </>
   ),
+  camera: (
+    <>
+      <path d="M4.75 7.75h2.6l1.4-2.1h6.5l1.4 2.1h2.6c.55 0 1 .45 1 1v8.5c0 .55-.45 1-1 1H4.75c-.55 0-1-.45-1-1v-8.5c0-.55.45-1 1-1Z" />
+      <circle cx="12" cy="12.75" r="3.25" />
+    </>
+  ),
+  torch: <path d="M12.75 3.75 6.5 13.25h4.75l-.75 7 6.5-9.75H12.2Z" />,
   chevronUp: <path d="m6.5 14.5 5.5-5.5 5.5 5.5" />,
   chevronDown: <path d="m6.5 9.5 5.5 5.5 5.5-5.5" />,
   sparkle: (

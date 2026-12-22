@@ -15,6 +15,8 @@ interface Props {
   onNewStory?: (deckId: number) => void
   onNewDialogue?: (deckId: number) => void
   onOpenPaste?: (deckId: number) => void
+  /** Open the camera scanner (Chinese only). */
+  onScan?: (deckId: number) => void
   onFavorites?: (langKey: string) => void
   onDashboard?: () => void
 }
@@ -105,6 +107,7 @@ export function DeckList({
   onNewStory,
   onNewDialogue,
   onOpenPaste,
+  onScan,
   onFavorites,
   onDashboard,
 }: Props) {
@@ -200,6 +203,11 @@ export function DeckList({
                     {lang.streak > 0 && <span className="home-streak">🔥 {lang.streak}d</span>}
                   </div>
                   <div className="home-lang-actions">
+                    {onScan && langCodeFor(lang.label) === 'zh' && (
+                      <button className="btn small" onClick={() => onScan(lang.primaryDeckId)}>
+                        <Icon name="camera" /> Scan
+                      </button>
+                    )}
                     {onNewDialogue && (
                       <button
                         className="btn small"
