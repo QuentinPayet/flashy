@@ -3,10 +3,12 @@
 Learn a language by reading stories written from your own words.
 
 Flashy is a flashcard app with an AI story writer built in. You collect words
-in a deck, and Flashy writes short stories (or explains real topics) using the
+in a deck, and Flashy writes stories, dialogues or topic explainers using the
 words you are learning, at the level you choose. Tap any word while reading to
-see its meaning, add it to your deck, or mark it as known. It was built for
-Indonesian but works with any language Gemini can write.
+see its meaning, add it to your deck, favorite it, or mark it as known. It has
+extra support built in for Indonesian (root/affix families and frequency lists)
+and Chinese (pinyin, tone marks, character breakdowns and frequency rankings),
+and works with any language Gemini can write.
 
 It installs on a phone as an app (a PWA) and keeps all your data **on your
 device** — there is no account and no database on a server.
@@ -16,15 +18,18 @@ device** — there is no account and no database on a server.
 - **Decks and flashcards** with spaced repetition (it schedules each word for
   review just before you would forget it), plus an AI that suggests new words,
   examples and emoji.
-- **Stories** written from your word bank: pick a topic, length, difficulty,
-  and *Standard* or *Casual* speech. Continue a story part by part, steering
-  what happens next. A *Learn* mode explains a real topic in a short series.
+- **Stories, dialogues and Paste mode**: generate multi-chapter stories,
+  everyday spoken scripts, or *Learn* series on real topics from your word
+  bank, choosing length, difficulty and *Standard* or *Casual* speech — or
+  paste your own text into the reader.
 - **A reader built for learning**: new words and words in study are coloured,
-  meanings can sit above words, a pop-up dictionary shows root words, word
-  families and how often you've met a word, and the story can be read aloud.
-  On phones there is a one-handed mode for the pop-up.
-- **Listen** and **Translate** practice: hear your words, and translate short
-  English dialogues into your language with hints and grading.
+  meanings (or Chinese tone marks) can sit above words, a pop-up dictionary
+  shows roots, word families, character breakdowns and frequency ranks, and
+  press-and-drag triage bubbles let you quickly add, favorite or mark words as
+  known. Stories can be read aloud, with a one-handed pop-up mode on phones.
+- **Favorites, Listen and Translate**: star words to review in dedicated
+  Favorites sessions, hear your words read aloud, or translate short English
+  dialogues into your language with hints and grading.
 - **A dashboard**: words known, reading progress and speed, time spent,
   streaks, what's due, and the words you keep forgetting.
 - **Backups**: download everything as one file and restore it on another
@@ -97,12 +102,12 @@ npm run lint
   (`npx vercel env pull --environment=production .env.production.local`):
 
   ```bash
-  npx tsx scripts/story-lab.mts full "a ride to the beach"
-  REGISTER=casual LENGTH=300 npx tsx scripts/story-lab.mts full "buying coffee"
+  npx tsx scripts/story-lab.mts novel "a ride to the beach"
+  REGISTER=casual LENGTH=300 npx tsx scripts/story-lab.mts learn "how coffee is roasted"
   ```
 - **Models** are pinned in `api/generate.ts` and can be changed without code
-  through the `STORY_MODEL`, `FAST_MODEL` and `FALLBACK_MODEL` environment
-  variables (see `.env.example`).
+  through the `PLAN_MODEL`, `STORY_MODEL`, `FAST_MODEL` and `FALLBACK_MODEL`
+  environment variables (see `.env.example`).
 
 ## Licence
 

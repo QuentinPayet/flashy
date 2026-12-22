@@ -30,9 +30,11 @@ dist-ssr
 # vercel
 .vercel
 .env*
+!.env.example
 
-# story-lab output
+# story-lab output & local seed data
 .story-lab
+public/__seed
 
 # local test audio & personal HSK exports
 podcast-sample.wav
