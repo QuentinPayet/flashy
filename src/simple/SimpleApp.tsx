@@ -26,14 +26,15 @@ import {
   writeSimpleStory,
   type SimpleLevel,
 } from './story'
-import { hush, missingVoices, say, spellAloud } from './voice'
+import { hasEnglishVoice, hush, say, spellAloud } from './voice'
 import './simple.css'
 
 /** Simple mode: English for a French speaker who reads with difficulty.
  *
  *  Three rules hold on every screen. One thing to do at a time, on big
- *  buttons that always sit in the same place. Everything can be heard — the
- *  buttons too. And nothing is ever lost or broken by a wrong tap. */
+ *  buttons that always sit in the same place. All the English can be heard,
+ *  and only the English: French is shown, never spoken. And nothing is ever
+ *  lost or broken by a wrong tap. */
 
 type Screen =
   | { name: 'home' }
@@ -99,22 +100,6 @@ function frenchError(e: unknown): string {
   return 'Ça n’a pas marché. Appuyez sur Réessayer.'
 }
 
-/** Reads a French text aloud: next to every button and every instruction. */
-function Hear({ text }: { text: string }) {
-  return (
-    <button
-      className="s-hear"
-      aria-label={`Écouter : ${text}`}
-      onClick={(e) => {
-        e.stopPropagation()
-        void say({ text, lang: 'fr' })
-      }}
-    >
-      🔊
-    </button>
-  )
-}
-
 function Tile(p: { emoji: string; label: string; detail?: string; main?: boolean; onClick: () => void }) {
   return (
     <div className={`s-tile${p.main ? ' main' : ''}`}>
@@ -127,7 +112,6 @@ function Tile(p: { emoji: string; label: string; detail?: string; main?: boolean
           {p.detail && <small>{p.detail}</small>}
         </span>
       </button>
-      <Hear text={p.detail ? `${p.label}. ${p.detail}` : p.label} />
     </div>
   )
 }
@@ -142,7 +126,6 @@ function Page({ title, onHome, children }: { title: string; onHome?: () => void;
           </button>
         )}
         <h1>{title}</h1>
-        <Hear text={title} />
       </header>
       {children}
     </div>
@@ -231,16 +214,16 @@ function useCards(deck: Deck): Card[] | undefined {
 function Home({ deck, go }: { deck: Deck; go: (s: Screen) => void }) {
   const stories = useStories(deck)
   const cards = useCards(deck)
-  const [missing, setMissing] = useState<('en' | 'fr')[]>([])
+  const [missing, setMissing] = useState(false)
   useEffect(() => {
-    void missingVoices().then(setMissing)
+    void hasEnglishVoice().then((has) => setMissing(!has))
   }, [])
   if (!stories || !cards) return null
   const open = stories.find((s) => !s.finishedAt)
   const mine = cards.filter((c) => !c.ignored)
   return (
     <Page title="Bonjour !">
-      {missing.includes('en') && (
+      {missing && (
         <p className="s-warn">
           Ce téléphone n’a pas de voix anglaise. Il faut l’installer dans les réglages du téléphone
           (synthèse vocale).
@@ -298,7 +281,6 @@ function NewStory(p: { deck: Deck; onHome: () => void; onReady: (id: number) => 
     if (busy) return
     setBusy(topic)
     setFailed(null)
-    void say({ text: 'J’écris votre histoire. Attendez un petit moment.', lang: 'fr' })
     try {
       const record = await writeSimpleStory({
         deck,
@@ -311,10 +293,7 @@ function NewStory(p: { deck: Deck; onHome: () => void; onReady: (id: number) => 
       if (here.current) onReady(id)
     } catch (e) {
       const message = frenchError(e)
-      if (here.current) {
-        setFailed({ topic, message })
-        void say({ text: message, lang: 'fr' })
-      }
+      if (here.current) setFailed({ topic, message })
     } finally {
       setBusy(null)
     }
@@ -332,9 +311,7 @@ function NewStory(p: { deck: Deck; onHome: () => void; onReady: (id: number) => 
   if (failed)
     return (
       <Page title="Oups !" onHome={onHome}>
-        <p className="s-text">
-          {failed.message} <Hear text={failed.message} />
-        </p>
+        <p className="s-text">{failed.message}</p>
         <button className="s-big" onClick={() => void make(failed.topic)}>
           🔄 Réessayer
         </button>
@@ -389,7 +366,7 @@ function Reader(p: {
   const [spoken, setSpoken] = useState(-1)
   const [french, setFrench] = useState(false)
   const [picked, setPicked] = useState<Gloss | null>(null)
-  /** The word last tapped, so a slow look-up can't speak over a newer tap. */
+  /** The word last tapped, so a slow look-up can't replace a newer tap. */
   const wanted = useRef('')
   const lines = useMemo(() => (story ? linesOf(story) : []), [story])
 
@@ -404,7 +381,6 @@ function Reader(p: {
     setPicked(null)
     void say({
       text: line.text,
-      lang: 'en',
       rate: slower ? Math.max(0.4, rate - 0.25) : rate,
       onChar: (i) => setSpoken(pieceAt(pieces, i)),
     }).then((done) => done && setSpoken(-1))
@@ -461,10 +437,7 @@ function Reader(p: {
     setSpoken(-1)
     wanted.current = word
     setPicked({ word, meaning, emoji: g?.emoji ?? card?.emoji })
-    void say(
-      { text: word, lang: 'en', rate },
-      ...(meaning ? [{ text: meaning.replace(/\s*\(.*\)$/, ''), lang: 'fr' as const }] : []),
-    )
+    void say({ text: word, rate })
     if (!meaning && !(story!.characterNames ?? []).some((n) => defKey(n) === key)) void lookUp(word)
   }
 
@@ -482,9 +455,7 @@ function Reader(p: {
           s.glossary = [...s.glossary, entry]
         })
       // Only if that word is still the one being looked at.
-      if (wanted.current !== word) return
-      setPicked(entry)
-      void say({ text: got.meaning, lang: 'fr' })
+      if (wanted.current === word) setPicked(entry)
     } catch {
       // Offline: the word was still said, and the sentence has its French.
     }
@@ -546,14 +517,7 @@ function Reader(p: {
         </button>
         <div className="s-row">
           <button onClick={() => read(true)}>🐢 Lentement</button>
-          <button
-            onClick={() => {
-              setFrench(true)
-              void say({ text: line.translation, lang: 'fr' })
-            }}
-          >
-            🇫🇷 En français
-          </button>
+          <button onClick={() => setFrench(true)}>🇫🇷 En français</button>
         </div>
         <div className="s-row">
           <button disabled={at === 0} onClick={() => move(at - 1)}>
@@ -683,12 +647,9 @@ function SpellWord(p: {
   const [finished, setFinished] = useState(false)
   const [lit, setLit] = useState(-1)
 
-  const hear = () => void say({ text: word, lang: 'en', rate })
+  const hear = () => void say({ text: word, rate })
   useEffect(() => {
-    const t = setTimeout(
-      () => void say({ text: card.meaning.replace(/\s*\(.*\)$/, ''), lang: 'fr' }, { text: word, lang: 'en', rate }),
-      250,
-    )
+    const t = setTimeout(hear, 250)
     return () => clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -711,7 +672,7 @@ function SpellWord(p: {
       setTimeout(() => setWrong(null), 500)
       return
     }
-    void say({ text: tiles[i].toUpperCase(), lang: 'en', rate })
+    void say({ text: tiles[i].toUpperCase(), rate })
     const next = [...used, i]
     setUsed(next)
     if (next.length === letterSlots.length) finish(mistakes)
@@ -727,7 +688,7 @@ function SpellWord(p: {
     setMistakes((m) => m + 1)
     setMarks(markLetters(typed, word))
     setTyped('')
-    void say({ text: 'Presque. Regardez les lettres en rouge, puis écrivez encore.', lang: 'fr' }, { text: word, lang: 'en', rate })
+    void say({ text: word, rate })
   }
 
   return (
@@ -754,13 +715,18 @@ function SpellWord(p: {
       ) : typing ? (
         <>
           {marks && (
-            <p className="s-spelled" lang="en">
-              {marks.map((m, i) => (
-                <span key={i} className={m.ok ? '' : 'bad'}>
-                  {m.ch}
-                </span>
-              ))}
-            </p>
+            <>
+              <p className="s-spelled" lang="en">
+                {marks.map((m, i) => (
+                  <span key={i} className={m.ok ? '' : 'bad'}>
+                    {m.ch}
+                  </span>
+                ))}
+              </p>
+              <p className="s-text" role="status">
+                Presque. Regardez les lettres en rouge, puis écrivez encore.
+              </p>
+            </>
           )}
           <input
             className="s-input"
@@ -813,7 +779,6 @@ function SpellWord(p: {
                 setMistakes((m) => m + 1)
                 void say({
                   text: (typing ? slots[0] : slots[nextSlot]).toUpperCase(),
-                  lang: 'en',
                   rate,
                 })
                 if (typing) setTyped(slots[0])
@@ -853,19 +818,12 @@ function Words({ deck, onHome }: { deck: Deck; onHome: () => void }) {
   const list = cards.filter((c) => !c.ignored).sort((a, b) => b.createdAt - a.createdAt)
   return (
     <Page title="Mes mots" onHome={onHome}>
-      <p className="s-text">
-        Appuyez sur un mot pour l’écouter. <Hear text="Appuyez sur un mot pour l’écouter." />
-      </p>
+      <p className="s-text">Appuyez sur un mot pour l’écouter.</p>
       {list.map((c) => (
         <button
           key={c.id}
           className="s-item"
-          onClick={() =>
-            void say(
-              { text: c.word, lang: 'en', rate },
-              { text: c.meaning.replace(/\s*\(.*\)$/, ''), lang: 'fr' },
-            )
-          }
+          onClick={() => void say({ text: c.word, rate })}
         >
           <span className="s-emoji">{c.emoji ?? '🔊'}</span>
           <span>
@@ -903,9 +861,7 @@ function Choice<T extends number>(p: {
 }) {
   return (
     <section className="s-choice">
-      <h2>
-        {p.title} <Hear text={p.title} />
-      </h2>
+      <h2>{p.title}</h2>
       {p.options.map((o) => (
         <button
           key={o.value}
@@ -935,7 +891,7 @@ function Settings({ onHome, onFullMode }: { onHome: () => void; onFullMode: () =
         ]}
         onPick={(simpleRate) => {
           void saveSettings({ simpleRate })
-          void say({ text: 'Hello, how are you?', lang: 'en', rate: simpleRate })
+          void say({ text: 'Hello, how are you?', rate: simpleRate })
         }}
       />
       <Choice

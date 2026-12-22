@@ -17,11 +17,12 @@ device** — there is no account and no database on a server.
 
 ## Simple mode
 
-What a new install opens on: a French, audio-first way in for somebody who is
+What a new install opens on: a way in, in French, for somebody who is
 learning English and finds reading hard (`src/simple/`). Short stories, one
 sentence at a time, each read aloud slowly with the word being said highlighted
-(on devices whose voice reports it). Tap a word to hear it with its French, hear
-it spelled, or keep it. The kept words come back in a spelling exercise: first
+(on devices whose voice reports it). Tap a word to hear it and see its French,
+hear it spelled, or keep it. Only the English is spoken; French is text only.
+The kept words come back in a spelling exercise: first
 with letter tiles, then typed. Speed and difficulty are under *Réglages*, and
 *Mode complet* there opens the full app, whose top bar has *Mode simple* to come
 back. A device that already has decks in other languages keeps the full app until

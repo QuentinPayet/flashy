@@ -40,6 +40,8 @@ type Step = 'meaning' | 'word' | 'example' | number
 interface Sequence {
   id: string
   name: string
+  /** Its name when the meaning is shown but not spoken. */
+  wordOnlyName?: string
   steps: readonly Step[]
 }
 
@@ -53,11 +55,13 @@ const SEQUENCES: readonly Sequence[] = [
   {
     id: 'en-3x',
     name: 'Meaning, then 3×',
+    wordOnlyName: 'Word 3×',
     steps: ['meaning', 'word', 'word', 'word', 2000],
   },
   {
     id: 'alt-4x',
     name: 'Alternating',
+    wordOnlyName: 'Word 4×',
     steps: [
       'meaning',
       'word',
@@ -78,8 +82,16 @@ function sequenceById(id: string): Sequence {
   return SEQUENCES.find((s) => s.id === id) ?? DEFAULT_SEQUENCE
 }
 
+/** French is only ever read, not heard: a deck explained in French plays just
+ *  the language being learned. */
+const speaksMeaning = (meaningCode: string | null) => meaningCode !== 'fr'
+
+function stepsOf(seq: Sequence, withMeaning: boolean): readonly Step[] {
+  return withMeaning ? seq.steps : seq.steps.filter((s) => s !== 'meaning')
+}
+
 /** Human-readable preview of a sequence, using the deck's own language name. */
-function describeSequence(seq: Sequence, language: string, native: string): string {
+function describeSequence(steps: readonly Step[], language: string, native: string): string {
   const label = (step: Step) =>
     typeof step === 'number'
       ? `${step >= 1000 ? `${step / 1000}s` : `${step}ms`} pause`
@@ -91,9 +103,9 @@ function describeSequence(seq: Sequence, language: string, native: string): stri
   // Collapse runs of the same part into "×n" so long sequences stay readable.
   const parts: string[] = []
   let run = 0
-  seq.steps.forEach((step, i) => {
+  steps.forEach((step, i) => {
     run++
-    if (seq.steps[i + 1] === step && typeof step !== 'number') return
+    if (steps[i + 1] === step && typeof step !== 'number') return
     parts.push(run > 1 ? `${label(step)} ×${run}` : label(step))
     run = 0
   })
@@ -192,6 +204,7 @@ export function ListenPage({ deckId, cardIds, title, exitLabel, onExit }: Props)
   const { deck, cards, langCode } = useDeck(deckId)
   const native = meaningLanguageOf(deck)
   const meaningCode = langCodeFor(native)
+  const withMeaning = speaksMeaning(meaningCode)
   const explicitIdsKey = cardIds?.join(',') ?? ''
   const explicitCards = useLiveQuery(
     async () => {
@@ -285,7 +298,7 @@ export function ListenPage({ deckId, cardIds, title, exitLabel, onExit }: Props)
         const v = voicesRef.current
         // Walk the chosen sequence: numbers are pauses, everything else is
         // spoken in the voice its content belongs to.
-        for (const step of sequenceById(opts.sequenceId).steps) {
+        for (const step of stepsOf(sequenceById(opts.sequenceId), withMeaning)) {
           if (runRef.current !== my) return
           if (typeof step === 'number') {
             await delay(step)
@@ -484,12 +497,16 @@ export function ListenPage({ deckId, cardIds, title, exitLabel, onExit }: Props)
             >
               {SEQUENCES.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.name}
+                  {withMeaning ? s.name : (s.wordOnlyName ?? s.name)}
                 </option>
               ))}
             </select>
             <p className="note sequence-preview">
-              {describeSequence(sequenceById(options.sequenceId), deck.language, native)}
+              {describeSequence(
+                stepsOf(sequenceById(options.sequenceId), withMeaning),
+                deck.language,
+                native,
+              )}
             </p>
           </div>
 
@@ -595,32 +612,34 @@ export function ListenPage({ deckId, cardIds, title, exitLabel, onExit }: Props)
             )}
           </details>
 
-          <div className="field">
-            <label htmlFor="listen-voice-en">{native} voice</label>
-            {meaningVoices.length > 0 ? (
-              <select
-                id="listen-voice-en"
-                value={meaningVoice?.name ?? ''}
-                onChange={(e) => {
-                  if (meaningCode) savePreferredVoice(meaningCode, e.target.value)
-                  setVoices([...voices])
-                }}
-              >
-                {meaningVoices.map((v) => (
-                  <option key={v.name} value={v.name}>
-                    {v.name} ({v.lang})
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <>
-                <p className="note">No {native} voice detected — the browser default will be used.</p>
-                <button className="btn ghost small" onClick={refreshVoices}>
-                  ↻ Retry voice detection
-                </button>
-              </>
-            )}
-          </div>
+          {withMeaning && (
+            <div className="field">
+              <label htmlFor="listen-voice-en">{native} voice</label>
+              {meaningVoices.length > 0 ? (
+                <select
+                  id="listen-voice-en"
+                  value={meaningVoice?.name ?? ''}
+                  onChange={(e) => {
+                    if (meaningCode) savePreferredVoice(meaningCode, e.target.value)
+                    setVoices([...voices])
+                  }}
+                >
+                  {meaningVoices.map((v) => (
+                    <option key={v.name} value={v.name}>
+                      {v.name} ({v.lang})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <>
+                  <p className="note">No {native} voice detected — the browser default will be used.</p>
+                  <button className="btn ghost small" onClick={refreshVoices}>
+                    ↻ Retry voice detection
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </>
